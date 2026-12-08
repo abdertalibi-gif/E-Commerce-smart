@@ -1,0 +1,77 @@
+import { clsx, type ClassValue } from 'clsx';
+import { twMerge } from 'tailwind-merge';
+
+export function cn(...inputs: ClassValue[]) {
+  return twMerge(clsx(inputs));
+}
+
+export function formatCurrency(
+  value: number,
+  displayCurrency: 'MAD' | 'EUR' | 'USD' = 'MAD',
+  sourceCurrency?: string | null
+): string {
+  const actualCurrency = (sourceCurrency?.trim() || displayCurrency || 'MAD').toUpperCase();
+  if (actualCurrency === 'MAD') {
+    return `${new Intl.NumberFormat('fr-MA', {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 2,
+    }).format(value)} MAD`;
+  }
+  try {
+    return new Intl.NumberFormat(actualCurrency === 'GBP' ? 'en-GB' : actualCurrency === 'EUR' ? 'fr-FR' : 'en-US', {
+      style: 'currency',
+      currency: actualCurrency,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(value);
+  } catch {
+    return `${value.toFixed(2)} ${actualCurrency}`;
+  }
+}
+
+export function safeExternalUrl(raw?: string | null): string | null {
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function formatPercent(value: number, withSign = true): string {
+  const sign = withSign && value > 0 ? '+' : '';
+  return `${sign}${value.toFixed(1)}%`;
+}
+
+export function formatDateShort(isoDate: string, lang: 'fr' | 'en' = 'fr'): string {
+  const d = new Date(isoDate);
+  return d.toLocaleDateString(lang === 'fr' ? 'fr-FR' : 'en-US', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+export function exportRowsToCsv(filename: string, headers: string[], rows: (string | number)[][]): void {
+  const escape = (cell: string | number) => {
+    const str = String(cell ?? '');
+    if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  };
+  const csvContent = [headers.map(escape).join(','), ...rows.map((r) => r.map(escape).join(','))].join('\n');
+  const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.setAttribute('href', url);
+  link.setAttribute('download', filename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}

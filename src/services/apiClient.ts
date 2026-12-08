@@ -1,0 +1,88 @@
+/**
+ * Client HTTP modulaire connecté au backend Python FastAPI (/api/v1).
+ * Utilise par défaut le proxy Vite `/api/v1` (ou VITE_API_BASE_URL si défini).
+ */
+
+export interface ApiClientConfig {
+  baseUrl: string;
+  timeoutMs: number;
+}
+
+export const DEFAULT_API_CONFIG: ApiClientConfig = {
+  baseUrl: import.meta.env.VITE_API_URL || import.meta.env.VITE_API_BASE_URL || '/api/v1',
+  timeoutMs: 10000,
+};
+
+export class BackendConnectionError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'BackendConnectionError';
+  }
+}
+
+export function normalizeBackendApiUrl(rawUrl?: string): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return DEFAULT_API_CONFIG.baseUrl;
+
+  if (/^https?:\/\/(localhost|127\.0\.0\.1):8000(\/api\/v1)?\/?$/i.test(trimmed)) {
+    return '/api/v1';
+  }
+
+  if (typeof window !== 'undefined') {
+    const pageHost = window.location.hostname;
+    const isRemotePage = pageHost !== 'localhost' && pageHost !== '127.0.0.1';
+    if (isRemotePage && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/.*)?$/i.test(trimmed)) {
+      return '/api/v1';
+    }
+  }
+
+  return trimmed.replace(/\/+$/, '');
+}
+
+export async function apiRequest<T>(
+  endpoint: string,
+  options?: RequestInit,
+  baseUrl: string = DEFAULT_API_CONFIG.baseUrl,
+  timeoutMs: number = DEFAULT_API_CONFIG.timeoutMs
+): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const cleanBase = normalizeBackendApiUrl(baseUrl);
+  const cleanEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+
+  try {
+    const response = await fetch(`${cleanBase}${cleanEndpoint}`, {
+      ...options,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(options?.headers ?? {}),
+      },
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      let detail = response.statusText;
+      try {
+        const body = (await response.json()) as { detail?: string };
+        if (body?.detail) detail = body.detail;
+      } catch {
+        // ignore non-JSON error body
+      }
+      throw new BackendConnectionError(`HTTP ${response.status} — ${detail}`);
+    }
+
+    return (await response.json()) as T;
+  } catch (err: unknown) {
+    if (err instanceof BackendConnectionError) throw err;
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new BackendConnectionError(
+        `Délai d'attente dépassé lors de la connexion au backend (${cleanBase}).`
+      );
+    }
+    throw new BackendConnectionError(
+      `Backend FastAPI inaccessible sur ${cleanBase}. Vérifiez que le serveur Python est démarré.`
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}

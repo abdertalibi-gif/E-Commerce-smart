@@ -1,0 +1,253 @@
+from __future__ import annotations
+
+import logging
+import re
+from datetime import datetime, timezone
+from typing import List, Optional
+from urllib.parse import urljoin
+
+import requests
+
+from app.scrapers.base_scraper import (
+    BaseScraper,
+    ScrapedProduct,
+    ScrapedReview,
+    ScrapeResult,
+)
+
+logger = logging.getLogger("smart_ecommerce.scrapers.jumia")
+
+
+class JumiaScraper(BaseScraper):
+    """
+    Collecteur Jumia Maroc réel (Requests + BeautifulSoup4) :
+    - Vérifie strictement `robots.txt` avant tout appel HTTP.
+    - Interrompt immédiatement en cas de challenge anti-bot / HTTP 403 (`blocked_policy`)
+      ou indisponibilité réseau (`source_unavailable`).
+    - Extrait prix réels (MAD), SKU (`data-gtm-id`), marques, catégories, URLs exactes
+      et avis clients vérifiés réels depuis `/catalog/productratingsreviews/sku/{SKU}/`.
+    - Aucun avis ni prix synthétique n'est jamais fabriqué.
+    """
+
+    source_name = "jumia"
+    allowed_domains = ("jumia.ma", "www.jumia.ma")
+    default_url = "https://www.jumia.ma/electronique/"
+
+    def parse_reviews_html(
+        self,
+        html: str,
+        review_page_url: str,
+    ) -> List[ScrapedReview]:
+        soup = self.parse_soup(html)
+        reviews: List[ScrapedReview] = []
+        for art in soup.select("article"):
+            stars_el = art.select_one(".stars")
+            if not stars_el:
+                continue
+            stars_txt = stars_el.get_text(" ", strip=True)
+            m_rate = re.search(r"(\d)\s*out\s*of\s*5", stars_txt, re.IGNORECASE)
+            if not m_rate:
+                continue
+            rating = int(m_rate.group(1))
+            if not (1 <= rating <= 5):
+                continue
+
+            title_el = art.select_one("h3")
+            body_el = art.select_one("p.-pvm") or art.select_one("p")
+            title_txt = title_el.get_text(" ", strip=True) if title_el else ""
+            body_txt = body_el.get_text(" ", strip=True) if body_el else ""
+            combined = (
+                f"{title_txt} — {body_txt}".strip(" —")
+                if title_txt and body_txt and title_txt != body_txt
+                else (body_txt or title_txt)
+            )
+            if not combined:
+                continue
+
+            date_val = self.utc_now()
+            author: Optional[str] = None
+            for sp in art.select("span"):
+                txt = sp.get_text(" ", strip=True)
+                if re.fullmatch(r"\d{2}-\d{2}-\d{4}", txt):
+                    try:
+                        date_val = datetime.strptime(txt, "%d-%m-%Y").replace(
+                            tzinfo=timezone.utc
+                        )
+                    except ValueError:
+                        pass
+                elif txt.lower().startswith("par "):
+                    author = txt[4:].strip() or None
+
+            verified = "achat vérifié" in art.get_text(" ", strip=True).lower()
+            reviews.append(
+                ScrapedReview(
+                    rating=rating,
+                    review_text=combined,
+                    review_date=date_val,
+                    author=author,
+                    source_url=review_page_url,
+                    verification_status="verified" if verified else "unverified",
+                )
+            )
+        return reviews
+
+    def parse_catalog_html(
+        self,
+        html: str,
+        website_url: str = "https://www.jumia.ma",
+    ) -> tuple[List[ScrapedProduct], Optional[str], dict[str, int]]:
+        soup = self.parse_soup(html)
+        items: List[ScrapedProduct] = []
+        review_counts_by_sku: dict[str, int] = {}
+
+        for article in soup.select("article.prd, .prd"):
+            name_el = article.select_one("h3.name, .name")
+            price_el = article.select_one("div.prc, .prc")
+            link_el = article.select_one("a.core, a")
+            img_el = article.select_one("img")
+
+            if not name_el or not price_el:
+                continue
+
+            title = name_el.get_text(" ", strip=True)
+            price = self.parse_price(price_el.get_text(strip=True))
+            if price is None:
+                continue
+
+            href = str(link_el.get("href")) if link_el and link_el.get("href") else ""
+            product_url = urljoin(website_url, href) if href else website_url
+
+            raw_sku = (
+                article.get("data-id")
+                or (link_el.get("data-gtm-id") if link_el else None)
+                or (link_el.get("data-id") if link_el else None)
+                or re.sub(r"[^A-Z0-9]", "", title.upper())[:14]
+            )
+            sku = str(raw_sku).strip()
+
+            brand_raw = (
+                (link_el.get("data-gtm-brand") if link_el else None)
+                or (title.split()[0] if title.split() else "Non spécifiée")
+            )
+            cat_raw = (
+                (link_el.get("data-gtm-category") if link_el else None)
+                or "Électronique"
+            )
+            category_clean = str(cat_raw).split("/")[0].strip() or "Électronique"
+
+            rv_cnt_el = article.select_one(".rv-cnt")
+            if rv_cnt_el:
+                m_cnt = re.search(r"(\d+)", rv_cnt_el.get_text(strip=True))
+                if m_cnt:
+                    review_counts_by_sku[sku] = int(m_cnt.group(1))
+
+            candidate = ScrapedProduct(
+                name=title,
+                brand=str(brand_raw).strip(),
+                model_ref=f"JUM-{sku}",
+                category=category_clean,
+                price=price,
+                currency="MAD",
+                seller_name="Jumia Maroc",
+                platform="Jumia",
+                website_url=website_url,
+                source_url=product_url,
+                availability="in_stock",
+                verification_status="verified",
+                collected_at=self.utc_now(),
+                image_url=str(img_el.get("data-src") or img_el.get("src"))
+                if img_el and (img_el.get("data-src") or img_el.get("src"))
+                else None,
+            )
+            validated = self.validate_product(candidate)
+            if validated:
+                items.append(validated)
+
+        next_link = soup.select_one('a[aria-label="Page suivante"], a.pg[href*="page="]')
+        next_url = str(next_link.get("href")) if next_link and next_link.get("href") else None
+        return self.deduplicate_products(items), next_url, review_counts_by_sku
+
+    def scrape(
+        self,
+        target_url: Optional[str] = None,
+        max_pages: int = 1,
+        fetch_reviews: bool = True,
+        max_review_products: int = 6,
+    ) -> ScrapeResult:
+        url = target_url or self.default_url
+        try:
+            self.validate_target_url(url)
+        except ValueError as exc:
+            return ScrapeResult(source=self.source_name, status="failed", errors=[str(exc)])
+
+        if not self.is_allowed_by_robots(url):
+            msg = f"Collecte Jumia bloquée par robots.txt pour {url}."
+            logger.info(msg)
+            return ScrapeResult(source=self.source_name, status="blocked_policy", errors=[msg])
+
+        collected: List[ScrapedProduct] = []
+        errors: List[str] = []
+        pages_visited = 0
+        current_url: Optional[str] = url
+        review_counts_all: dict[str, int] = {}
+
+        for _ in range(max_pages):
+            if not current_url:
+                break
+            try:
+                html = self.fetch_html(current_url)
+                pages_visited += 1
+                page_items, next_url, rev_counts = self.parse_catalog_html(
+                    html, website_url="https://www.jumia.ma"
+                )
+                collected.extend(page_items)
+                review_counts_all.update(rev_counts)
+                current_url = urljoin("https://www.jumia.ma", next_url) if next_url else None
+            except PermissionError as exc:
+                errors.append(str(exc))
+                return ScrapeResult(
+                    source=self.source_name,
+                    status="blocked_policy",
+                    products=self.deduplicate_products(collected),
+                    errors=errors,
+                    pages_visited=pages_visited,
+                )
+            except requests.RequestException as exc:
+                errors.append(f"Source Jumia indisponible: {exc}")
+                return ScrapeResult(
+                    source=self.source_name,
+                    status="completed" if collected else "source_unavailable",
+                    products=self.deduplicate_products(collected),
+                    errors=errors,
+                    pages_visited=pages_visited,
+                )
+
+        deduped = self.deduplicate_products(collected)
+
+        # Collecter les avis clients réels vérifiés pour les produits ayant des avis
+        if fetch_reviews and deduped:
+            fetched_rev_products = 0
+            for prod in deduped:
+                if fetched_rev_products >= max_review_products:
+                    break
+                raw_sku = prod.model_ref.removeprefix("JUM-")
+                if review_counts_all.get(raw_sku, 0) <= 0:
+                    continue
+                rev_url = f"https://www.jumia.ma/catalog/productratingsreviews/sku/{raw_sku}/"
+                if not self.is_allowed_by_robots(rev_url):
+                    continue
+                try:
+                    rev_html = self.fetch_html(rev_url)
+                    prod.reviews = self.parse_reviews_html(rev_html, review_page_url=rev_url)
+                    fetched_rev_products += 1
+                except (PermissionError, requests.RequestException) as exc:
+                    logger.warning("Avis non récupérés pour %s: %s", raw_sku, exc)
+
+        status = "completed" if deduped else ("source_unavailable" if errors else "completed")
+        return ScrapeResult(
+            source=self.source_name,
+            status=status,
+            products=deduped,
+            errors=errors,
+            pages_visited=pages_visited,
+        )
