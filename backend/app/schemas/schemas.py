@@ -228,3 +228,43 @@ class DataSourceStatusOut(BaseModel):
     products_scraped: int
     last_job_status: Optional[str] = None
     notes: str
+
+
+class ReportFilterRequest(BaseModel):
+    title: Optional[str] = "SMART E-COMMERCE INTELLIGENCE"
+    period: Optional[str] = "all"  # 'all', '7d', '30d', '90d', 'custom'
+    start_date: Optional[datetime] = None
+    end_date: Optional[datetime] = None
+    source: Optional[str] = "all"
+    category: Optional[str] = "all"
+    sections: Optional[List[str]] = Field(
+        default_factory=lambda: [
+            "executive_summary",
+            "product_analysis",
+            "price_analysis",
+            "competitor_analysis",
+            "customer_reviews",
+            "ai_ml",
+            "data_sources",
+        ]
+    )
+
+
+class ReportPreviewOut(BaseModel):
+    title: str
+    generated_at: datetime
+    period_label: str
+    source_filter: str
+    category_filter: str
+    total_products: int
+    total_prices: int
+    total_sellers: int
+    total_reviews: int
+    active_sources: int
+    detected_anomalies: int
+    forecasts_available: int
+    clusters_available: int
+    recommendations_available: int
+    categories_covered: List[str]
+    sections_selected: List[str]
+    sample_products: List[dict] = []

@@ -8,7 +8,7 @@ import type {
   Product,
   ScrapingJobRecord,
 } from '../types';
-import { apiRequest, DEFAULT_API_CONFIG } from './apiClient';
+import { apiBlobRequest, apiRequest, DEFAULT_API_CONFIG } from './apiClient';
 
 export interface DashboardSummary {
   sourceLabel: string;
@@ -607,4 +607,88 @@ export const intelligenceService = {
       30000
     );
   },
+
+  async getReportPreview(
+    payload: ReportFilterPayload,
+    baseUrl = DEFAULT_API_CONFIG.baseUrl
+  ): Promise<ReportPreviewData> {
+    return apiRequest<ReportPreviewData>(
+      '/reports/preview',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      baseUrl
+    );
+  },
+
+  async downloadReportPdf(
+    payload: ReportFilterPayload,
+    baseUrl = DEFAULT_API_CONFIG.baseUrl
+  ): Promise<{ blob: Blob; filename?: string }> {
+    return apiBlobRequest(
+      '/reports/pdf',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      baseUrl,
+      90000
+    );
+  },
+
+  async downloadReportExcel(
+    payload: ReportFilterPayload,
+    baseUrl = DEFAULT_API_CONFIG.baseUrl
+  ): Promise<{ blob: Blob; filename?: string }> {
+    return apiBlobRequest(
+      '/reports/excel',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      baseUrl,
+      90000
+    );
+  },
 };
+
+export interface ReportFilterPayload {
+  title?: string;
+  period?: 'all' | '7d' | '30d' | '90d' | 'custom';
+  start_date?: string | null;
+  end_date?: string | null;
+  source?: string;
+  category?: string;
+  sections?: string[];
+}
+
+export interface ReportPreviewData {
+  title: string;
+  generated_at: string;
+  period_label: string;
+  source_filter: string;
+  category_filter: string;
+  total_products: number;
+  total_prices: number;
+  total_sellers: number;
+  total_reviews: number;
+  active_sources: number;
+  detected_anomalies: number;
+  forecasts_available: number;
+  clusters_available: number;
+  recommendations_available: number;
+  categories_covered: string[];
+  sections_selected: string[];
+  sample_products: Array<{
+    id: number;
+    name: string;
+    brand: string;
+    category: string;
+    price: number | null;
+    currency: string;
+    seller: string;
+    source: string;
+    collected_at: string;
+  }>;
+}

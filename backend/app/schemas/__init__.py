@@ -13,6 +13,8 @@ from app.schemas.schemas import (
     ProductCreate,
     ProductDetailOut,
     ProductOut,
+    ReportFilterRequest,
+    ReportPreviewOut,
     ReviewOut,
     ScrapingJobCreate,
     ScrapingJobOut,
@@ -38,4 +40,6 @@ __all__ = [
     "ScrapingJobCreate",
     "ScrapingJobOut",
     "DataSourceStatusOut",
+    "ReportFilterRequest",
+    "ReportPreviewOut",
 ]

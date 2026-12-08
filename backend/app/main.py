@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
-from app.api.routes import competitors, ml, prices, products, reviews, scraping, statistics
+from app.api.routes import competitors, ml, prices, products, reports, reviews, scraping, statistics
 from app.core.config import get_settings
 from app.core.database import Base, check_database_health, engine, get_db
 from app.scheduler.jobs import scheduler_manager
@@ -106,3 +106,4 @@ app.include_router(reviews.router, prefix=settings.api_v1_prefix)
 app.include_router(scraping.router, prefix=settings.api_v1_prefix)
 app.include_router(statistics.router, prefix=settings.api_v1_prefix)
 app.include_router(ml.router, prefix=settings.api_v1_prefix)
+app.include_router(reports.router, prefix=settings.api_v1_prefix)
