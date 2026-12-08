@@ -124,7 +124,11 @@ async function ensureBackendRunning(): Promise<boolean> {
     backendReady = true;
     return true;
   }
-  return waitForBackend(10000);
+  if (!backendProc) {
+    console.log('[server] FastAPI is not running; starting it now...');
+    startFastApiBackend();
+  }
+  return waitForBackend(12000);
 }
 
 async function proxyApiRequest(req: Request, res: Response): Promise<void> {
