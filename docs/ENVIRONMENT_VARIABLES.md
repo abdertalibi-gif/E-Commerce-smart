@@ -9,7 +9,7 @@ Ce document répertorie toutes les variables d’environnement supportées par l
 | `APP_ENV` | `development` | Environnement d’exécution (`development`, `staging`, `production`). En production, interdit le CORS wildcard (`*`). |
 | `APP_NAME` | `Smart E-Commerce Intelligence API` | Nom affiché dans la documentation OpenAPI. |
 | `API_V1_PREFIX` | `/api/v1` | Préfixe racine des routes API REST. |
-| `DATABASE_URL` | `sqlite:///./smart_ecommerce.db` | URI SQLAlchemy (PostgreSQL pour production/Docker, SQLite pour dev/tests). |
+| `DATABASE_URL` | *(obligatoire, aucun défaut)* | URI SQLAlchemy Neon PostgreSQL (SSL/pooling). SQLite est interdit au runtime. |
 | `ALLOWED_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Origines CORS autorisées (séparées par des virgules). |
 | `CORS_ORIGINS` | `""` | Alias étendu pour les origines CORS. |
 | `SCRAPER_API_KEY` | `""` | Clé d’administration obligatoire pour protéger les routes de scraping, d’entraînement ML et de mutation produits. |

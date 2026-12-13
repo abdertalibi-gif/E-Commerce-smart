@@ -20,6 +20,7 @@ import type {
 } from '../../types';
 import { getUiCopy, PAGE_META } from '../../lib/i18n';
 import { cn } from '../../lib/utils';
+import { LIVE_POLL_INTERVAL_MS, useLiveSyncState } from '../../services/liveSync';
 
 interface HeaderProps {
   activePage: PageId;
@@ -54,6 +55,23 @@ export function Header({
 }: HeaderProps) {
   const copy = getUiCopy(lang);
   const unreadCount = notifications.filter((n) => !n.read).length;
+  const live = useLiveSyncState();
+  const [liveFlash, setLiveFlash] = useState(false);
+
+  useEffect(() => {
+    if (!live.lastChangeAt) return;
+    setLiveFlash(true);
+    const timeout = window.setTimeout(() => setLiveFlash(false), 1200);
+    return () => window.clearTimeout(timeout);
+  }, [live.lastChangeAt]);
+
+  const liveTitle = live.online
+    ? `Synchronisation automatique toutes les ${LIVE_POLL_INTERVAL_MS / 1000} s${
+        live.lastChangeAt
+          ? ` · dernière mise à jour ${new Date(live.lastChangeAt).toLocaleTimeString()}`
+          : ''
+      }`
+    : 'Backend indisponible — nouvelles tentatives automatiques';
 
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -119,11 +137,19 @@ export function Header({
       <div className="flex items-center gap-2 shrink-0">
         {/* LIVE Production Indicator (no DEMO toggle) */}
         <div
-          aria-label="Données en temps réel"
-          className="inline-flex items-center gap-1.5 h-9 px-2.5 rounded-lg bg-[#10B981]/10 border border-[#10B981]/30 text-[11px] font-mono font-semibold text-[#10B981] shrink-0 whitespace-nowrap"
+          aria-label={live.online ? 'Données synchronisées automatiquement' : 'Backend indisponible'}
+          title={liveTitle}
+          className={cn(
+            'inline-flex items-center gap-1.5 h-9 px-2.5 rounded-lg border text-[11px] font-mono font-semibold shrink-0 whitespace-nowrap transition-all',
+            live.online
+              ? 'bg-[#10B981]/10 border-[#10B981]/30 text-[#10B981]'
+              : 'bg-red-500/10 border-red-500/30 text-red-500',
+            liveFlash && 'ring-2 ring-[#10B981]/50'
+          )}
         >
-          <Radio className="h-3.5 w-3.5" />
-          <span>LIVE</span>
+          <Radio className={cn('h-3.5 w-3.5', live.online && 'animate-pulse')} />
+          <span>{live.online ? 'LIVE' : 'OFF'}</span>
+          <span className="hidden xl:inline text-[10px] font-normal opacity-80">auto 5s</span>
         </div>
 
         <div className="hidden sm:flex items-center gap-1.5 h-9 px-2.5 rounded-lg bg-[var(--bg-app)] border border-[var(--border-subtle)]">

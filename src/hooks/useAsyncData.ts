@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { LIVE_DATA_EVENT, ensureLiveSyncStarted } from '../services/liveSync';
 
 export interface AsyncState<T> {
   data: T | null;
@@ -17,6 +18,14 @@ export function useAsyncData<T>(fetcher: () => Promise<T>, deps: unknown[] = [])
     setError(null);
     setTrigger((prev) => prev + 1);
   }, []);
+
+  // Recharge automatiquement les données dès que le backend signale un changement.
+  useEffect(() => {
+    ensureLiveSyncStarted();
+    const handleLiveData = () => reload();
+    window.addEventListener(LIVE_DATA_EVENT, handleLiveData);
+    return () => window.removeEventListener(LIVE_DATA_EVENT, handleLiveData);
+  }, [reload]);
 
   useEffect(() => {
     let active = true;

@@ -80,6 +80,32 @@ def test_jumia_catalog_and_reviews_parser_and_ssrf_guard():
         scraper.validate_target_url("https://evil.example.org/test")
 
 
+def test_jumia_product_link_wins_over_earlier_login_anchor():
+    """Régression : un lien de connexion placé avant la fiche produit ne doit
+    jamais devenir la provenance enregistrée."""
+    html = """
+    <article class="prd">
+      <a href="/customer/account/login/"><span>Mon compte</span></a>
+      <a class="core" href="/itel-smart-tv-43.html" data-gtm-id="IT879EA0J5XK4NAFAMZ"
+         data-gtm-brand="Itel" data-gtm-category="Electronics/TV">
+        <h3 class="name">Itel Smart TV 43 Pouces</h3>
+        <div class="prc">2 149,00 Dhs</div>
+      </a>
+    </article>
+    <article class="prd">
+      <a href="/customer/account/login/"><span>Connexion</span></a>
+      <h3 class="name">Carte sans fiche produit</h3>
+      <div class="prc">99,00 Dhs</div>
+    </article>
+    """
+    scraper = JumiaScraper()
+    items, _, _ = scraper.parse_catalog_html(html)
+    assert len(items) == 1
+    assert items[0].model_ref == "JUM-IT879EA0J5XK4NAFAMZ"
+    assert items[0].source_url == "https://www.jumia.ma/itel-smart-tv-43.html"
+    assert "customer/account/login" not in items[0].source_url
+
+
 def test_ultrapc_catalog_parser_preserves_mad_and_zero_fake_reviews():
     html = """
     <article class="block-product-miniature">

@@ -16,6 +16,7 @@ import type {
 import { formatCurrency, formatDateShort, formatPercent } from '../lib/utils';
 import { getUiCopy } from '../lib/i18n';
 import { useAsyncData } from '../hooks/useAsyncData';
+import { useLiveRevision } from '../services/liveSync';
 import { intelligenceService } from '../services/intelligenceService';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
@@ -75,6 +76,7 @@ export function AiInsightsPage({
   const [trainFeedback, setTrainFeedback] = useState<string | null>(null);
   const [trainError, setTrainError] = useState<string | null>(null);
 
+  const liveRevision = useLiveRevision();
   const [selectedProductId, setSelectedProductId] = useState<string>('');
   const [forecastData, setForecastData] = useState<MlForecastResponse | null>(null);
   const [forecastLoading, setForecastLoading] = useState(false);
@@ -135,7 +137,7 @@ export function AiInsightsPage({
     return () => {
       active = false;
     };
-  }, [selectedProductId, apiBaseUrl]);
+  }, [selectedProductId, apiBaseUrl, liveRevision]);
 
   const handleTrainAll = async () => {
     setTrainError(null);
@@ -170,7 +172,7 @@ export function AiInsightsPage({
       <div className="space-y-4">
         <LiveStatusBanner lang={lang} />
         <ErrorStateView
-          title={lang === 'fr' ? 'API ML FastAPI inaccessible' : 'FastAPI ML API Unreachable'}
+          title={lang === 'fr' ? 'API ML inaccessible' : 'ML API Unreachable'}
           message={liveQuery.error ?? 'Erreur de connexion'}
           retryLabel={copy.retry}
           onRetry={liveQuery.reload}
@@ -194,7 +196,6 @@ export function AiInsightsPage({
     <div className="space-y-6">
       <LiveStatusBanner
         lang={lang}
-        sourceLabel="FastAPI ML Pipeline (/api/v1/ml/*)"
         lastUpdatedAt={status.last_updated_at}
       />
 

@@ -11,7 +11,7 @@ import type {
 import { apiBlobRequest, apiRequest, DEFAULT_API_CONFIG } from './apiClient';
 
 export interface DashboardSummary {
-  sourceLabel: string;
+  sourceLabel?: string;
   lastUpdatedAt: string | null;
   totalProducts: number;
   primaryCurrency?: string | null;
@@ -147,13 +147,29 @@ interface BackendReviewOut {
   collected_at: string;
 }
 
-interface BackendHealthOut {
+export interface BackendDatabaseHealth {
+  connected: boolean;
+  dialect: string;
+  database?: string | null;
+  server_version?: string | null;
+  provider?: string | null;
+}
+
+export interface BackendHealthOut {
   status: string;
   app_name: string;
   environment: string;
-  database: { connected: boolean; dialect: string };
+  database: BackendDatabaseHealth;
   scheduler_running: boolean;
   timestamp: string;
+}
+
+export function getDatabaseSourceLabel(database: BackendDatabaseHealth): string {
+  if (!database.connected) return 'Base de données non vérifiée';
+  if (database.dialect !== 'postgresql') {
+    return `Base de données non vérifiée (${database.dialect})`;
+  }
+  return database.provider === 'neon' ? 'FastAPI · Neon PostgreSQL' : 'FastAPI · PostgreSQL';
 }
 
 function normalizePlatform(raw: string | null): PlatformName {
@@ -213,9 +229,14 @@ export const intelligenceService = {
     _range: DateRangeOption,
     baseUrl = DEFAULT_API_CONFIG.baseUrl
   ): Promise<DashboardSummary> {
-    const stats = await apiRequest<BackendOverviewOut>('/statistics/overview', undefined, baseUrl);
+    const [stats, health] = await Promise.all([
+      apiRequest<BackendOverviewOut>('/statistics/overview', undefined, baseUrl),
+      apiRequest<BackendHealthOut>('/health', undefined, baseUrl).catch(() => null),
+    ]);
     return {
-      sourceLabel: 'FastAPI · Neon PostgreSQL (/api/v1)',
+      sourceLabel: health
+        ? getDatabaseSourceLabel(health.database)
+        : 'Base de données non vérifiée',
       lastUpdatedAt: stats.last_updated_at,
       totalProducts: stats.total_products,
       primaryCurrency: stats.primary_currency ?? null,

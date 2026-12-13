@@ -25,8 +25,8 @@ export function LiveStatusBanner({
           <span>
             {sourceLabel ??
               (lang === 'fr'
-                ? 'Données réelles vérifiées · Neon PostgreSQL (/api/v1)'
-                : 'Verified real data · Neon PostgreSQL (/api/v1)')}
+                ? 'Données réelles vérifiées'
+                : 'Verified real data')}
           </span>
           <span className="mx-1.5" aria-hidden="true">·</span>
           <span className="font-mono text-[var(--text-muted)]">

@@ -61,9 +61,14 @@ export function SettingsPage({
     try {
       const targetUrl = apiUrlDraft.trim() || '/api/v1';
       const res = await intelligenceService.checkBackendHealth(targetUrl);
+      const dbLabel = res.database.connected
+        ? res.database.provider === 'neon'
+          ? 'Neon PostgreSQL'
+          : `${res.database.dialect}${res.database.database ? ` (${res.database.database})` : ''}`
+        : 'non vérifiée';
       setHealthStatus({
-        ok: res.database.connected,
-        message: `${res.status.toUpperCase()} · DB: ${res.database.dialect} · Scheduler: ${
+        ok: res.database.connected && res.database.dialect === 'postgresql',
+        message: `${res.status.toUpperCase()} · DB: ${dbLabel} · Scheduler: ${
           res.scheduler_running ? 'ON' : 'OFF'
         }`,
       });
@@ -159,8 +164,8 @@ export function SettingsPage({
         <CardHeader>
           <CardTitle>
             {lang === 'fr'
-              ? 'Configuration Backend FastAPI & Neon PostgreSQL'
-              : 'FastAPI & Neon PostgreSQL Configuration'}
+              ? 'Configuration Backend & Neon PostgreSQL'
+              : 'Backend & Neon PostgreSQL Configuration'}
           </CardTitle>
           <CardDescription>
             {lang === 'fr'

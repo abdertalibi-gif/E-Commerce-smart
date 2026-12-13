@@ -1,5 +1,5 @@
 /**
- * Client HTTP modulaire connecté au backend Python FastAPI (/api/v1).
+ * Client HTTP modulaire connecté au backend Python (/api/v1).
  * Utilise par défaut le proxy Vite `/api/v1` (ou VITE_API_BASE_URL si défini).
  */
 
@@ -80,7 +80,7 @@ export async function apiRequest<T>(
       );
     }
     throw new BackendConnectionError(
-      `Backend FastAPI inaccessible sur ${cleanBase}. Vérifiez que le serveur Python est démarré.`
+      `Backend inaccessible sur ${cleanBase}. Vérifiez que le serveur Python est démarré.`
     );
   } finally {
     clearTimeout(timer);

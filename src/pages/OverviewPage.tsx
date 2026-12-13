@@ -24,6 +24,7 @@ import type { Currency, DateRangeOption, Language, PageId, PriceHistoryPoint } f
 import { formatCurrency } from '../lib/utils';
 import { getUiCopy } from '../lib/i18n';
 import { useAsyncData } from '../hooks/useAsyncData';
+import { useLiveRevision } from '../services/liveSync';
 import { intelligenceService } from '../services/intelligenceService';
 import { KpiCard } from '../components/dashboard/KpiCard';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
@@ -54,6 +55,7 @@ export function OverviewPage({
   onNavigate,
 }: OverviewPageProps) {
   const copy = getUiCopy(lang);
+  const liveRevision = useLiveRevision();
   const [selectedProductId, setSelectedProductId] = useState<string>('');
   const [chartWindow, setChartWindow] = useState<'3m' | '6m' | 'all'>('all');
   const [liveProductHistory, setLiveProductHistory] = useState<PriceHistoryPoint[] | null>(null);
@@ -97,7 +99,7 @@ export function OverviewPage({
     return () => {
       active = false;
     };
-  }, [activeProduct?.id, apiBaseUrl]);
+  }, [activeProduct?.id, apiBaseUrl, liveRevision]);
 
   const filteredHistory = useMemo(() => {
     if (!activeProduct) return [];
@@ -138,8 +140,8 @@ export function OverviewPage({
           title={lang === 'fr' ? 'Aucune donnée réelle disponible' : 'No real data available'}
           description={
             lang === 'fr'
-              ? `Source : ${summary.sourceLabel} · Dernière collecte : Aucune. Lancez une collecte autorisée depuis Sources de Données.`
-              : `Source: ${summary.sourceLabel} · Last collection: None. Trigger an authorized collection from Data Sources.`
+              ? `Dernière collecte : Aucune. Lancez une collecte autorisée depuis Sources de Données.`
+              : `Last collection: None. Trigger an authorized collection from Data Sources.`
           }
           actionLabel={lang === 'fr' ? 'Aller vers Sources de Données' : 'Open Data Sources'}
           onAction={() => onNavigate('sources')}

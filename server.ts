@@ -18,11 +18,28 @@ let backendProc: ChildProcess | null = null;
 let backendReady = false;
 
 function resolveUvicornCommand(): { cmd: string; baseArgs: string[] } {
-  const venvUvicorn = path.resolve(__dirname, 'backend/.venv/bin/uvicorn');
+  const isWindows = process.platform === 'win32';
+  const venvDir = path.resolve(__dirname, 'backend/.venv');
+
+  if (isWindows) {
+    // Windows virtualenv layout: .venv/Scripts/*.exe
+    const venvPython = path.join(venvDir, 'Scripts', 'python.exe');
+    if (fs.existsSync(venvPython)) {
+      return { cmd: venvPython, baseArgs: ['-m', 'uvicorn'] };
+    }
+    const venvUvicorn = path.join(venvDir, 'Scripts', 'uvicorn.exe');
+    if (fs.existsSync(venvUvicorn)) {
+      return { cmd: venvUvicorn, baseArgs: [] };
+    }
+    return { cmd: 'python', baseArgs: ['-m', 'uvicorn'] };
+  }
+
+  // POSIX virtualenv layout: .venv/bin/*
+  const venvUvicorn = path.join(venvDir, 'bin', 'uvicorn');
   if (fs.existsSync(venvUvicorn)) {
     return { cmd: venvUvicorn, baseArgs: [] };
   }
-  const venvPython = path.resolve(__dirname, 'backend/.venv/bin/python');
+  const venvPython = path.join(venvDir, 'bin', 'python');
   if (fs.existsSync(venvPython)) {
     return { cmd: venvPython, baseArgs: ['-m', 'uvicorn'] };
   }
@@ -83,7 +100,7 @@ function startFastApiBackend(): void {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     PYTHONPATH: backendDir,
-    APP_ENV: process.env.APP_ENV || 'development',
+    APP_ENV: process.env.APP_ENV || (IS_PROD ? 'production' : 'development'),
     ...(process.env.DATABASE_URL ? { DATABASE_URL: process.env.DATABASE_URL } : {}),
     ALLOWED_ORIGINS:
       process.env.ALLOWED_ORIGINS ||

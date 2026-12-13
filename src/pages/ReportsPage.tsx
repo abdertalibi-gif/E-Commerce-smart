@@ -16,6 +16,7 @@ import type { Currency, Language } from '../types';
 import { exportRowsToCsv, formatCurrency } from '../lib/utils';
 import { getUiCopy } from '../lib/i18n';
 import { useAsyncData } from '../hooks/useAsyncData';
+import { useLiveRevision } from '../services/liveSync';
 import {
   intelligenceService,
   type ReportFilterPayload,
@@ -74,6 +75,8 @@ export function ReportsPage({
     errorMsg: null,
   });
 
+  const liveRevision = useLiveRevision();
+
   const { data, loading, error, reload } = useAsyncData(async () => {
     const [products, comparisons, competitors, reviews] = await Promise.all([
       intelligenceService.getProducts(apiBaseUrl),
@@ -111,7 +114,7 @@ export function ReportsPage({
     return () => {
       isCancelled = true;
     };
-  }, [apiBaseUrl, reportTitle, period, source, category, selectedSections]);
+  }, [apiBaseUrl, reportTitle, period, source, category, selectedSections, liveRevision]);
 
   if (loading) return <LoadingSkeletonGrid rows={4} />;
   if (error || !data) {

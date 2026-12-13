@@ -4,7 +4,7 @@ import type { Language, LiveDataSourceItem } from '../types';
 import { formatDateShort, safeExternalUrl } from '../lib/utils';
 import { getUiCopy } from '../lib/i18n';
 import { useAsyncData } from '../hooks/useAsyncData';
-import { intelligenceService } from '../services/intelligenceService';
+import { getDatabaseSourceLabel, intelligenceService } from '../services/intelligenceService';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -77,7 +77,7 @@ export function DataSourcesPage({
       <div className="space-y-4">
         <LiveStatusBanner lang={lang} />
         <ErrorStateView
-          title={lang === 'fr' ? 'Backend FastAPI inaccessible' : 'FastAPI Backend Unreachable'}
+          title={lang === 'fr' ? 'Backend inaccessible' : 'Backend Unreachable'}
           message={liveQuery.error ?? 'Erreur de connexion'}
           retryLabel={copy.retry}
           onRetry={liveQuery.reload}
@@ -88,12 +88,13 @@ export function DataSourcesPage({
 
   const { sources, jobs, health } = liveQuery.data;
   const latestJobTime = jobs[0]?.finishedAt ?? jobs[0]?.startedAt ?? null;
+  const databaseSourceLabel = getDatabaseSourceLabel(health.database);
 
   return (
     <div className="space-y-6">
       <LiveStatusBanner
         lang={lang}
-        sourceLabel={`FastAPI (${health.database.dialect}) · Scheduler ${health.scheduler_running ? 'actif' : 'inactif'}`}
+        sourceLabel={`${databaseSourceLabel} · Scheduler ${health.scheduler_running ? 'actif' : 'inactif'}`}
         lastUpdatedAt={latestJobTime}
       />
 

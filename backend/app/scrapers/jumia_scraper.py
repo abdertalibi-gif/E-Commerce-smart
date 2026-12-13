@@ -103,7 +103,11 @@ class JumiaScraper(BaseScraper):
         for article in soup.select("article.prd, .prd"):
             name_el = article.select_one("h3.name, .name")
             price_el = article.select_one("div.prc, .prc")
-            link_el = article.select_one("a.core, a")
+            # Priorité explicite au lien produit : un sélecteur combiné
+            # ("a.core, a") peut renvoyer le lien de connexion placé avant la
+            # fiche produit dans certaines cartes, ce qui produisait de fausses
+            # URL de provenance.
+            link_el = article.select_one("a.core") or article.select_one("a[href]")
             img_el = article.select_one("img")
 
             if not name_el or not price_el:
@@ -115,7 +119,11 @@ class JumiaScraper(BaseScraper):
                 continue
 
             href = str(link_el.get("href")) if link_el and link_el.get("href") else ""
-            product_url = urljoin(website_url, href) if href else website_url
+            if not href or "customer/account/login" in href or ".html" not in href:
+                # Carte sans lien produit exploitable : on l'ignore plutôt que
+                # d'enregistrer une provenance erronée.
+                continue
+            product_url = urljoin(website_url, href)
 
             raw_sku = (
                 article.get("data-id")

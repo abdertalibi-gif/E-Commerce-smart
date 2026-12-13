@@ -76,6 +76,7 @@ def ml_env(tmp_path, monkeypatch):
             db.close()
 
     test_settings = Settings(
+        app_env="test",
         database_url="sqlite://",
         scraper_api_key="test-ml-secret-key",
         scheduler_enabled=False,

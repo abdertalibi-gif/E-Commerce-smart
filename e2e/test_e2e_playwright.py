@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -26,7 +27,6 @@ from app.models.product import Product  # noqa: E402
 from app.models.review import Review  # noqa: E402
 from app.models.seller import Seller  # noqa: E402
 
-CHROME_EXEC = "/ms-playwright/chromium_headless_shell-1247/chrome-headless-shell-linux64/chrome-headless-shell"
 E2E_BACKEND_PORT = 18001
 E2E_FRONTEND_PORT = 13001
 E2E_API_KEY = "e2e-test-secret-sdia-2026"
@@ -166,9 +166,6 @@ def _seed_e2e_db(db_path: str) -> None:
 
 @pytest.fixture(scope="module")
 def live_e2e_servers(tmp_path_factory):
-    if not os.path.exists(CHROME_EXEC):
-        pytest.skip("Chromium headless shell introuvable pour exécuter les tests Playwright.")
-
     tmp_dir = tmp_path_factory.mktemp("e2e_env")
     db_path = str(tmp_dir / "e2e_test.db")
     _seed_e2e_db(db_path)
@@ -188,9 +185,8 @@ def live_e2e_servers(tmp_path_factory):
         }
     )
 
-    uvicorn_bin = os.path.join(BACKEND_DIR, ".venv", "bin", "uvicorn")
     backend_proc = subprocess.Popen(
-        [uvicorn_bin, "app.main:app", "--host", "127.0.0.1", "--port", str(E2E_BACKEND_PORT)],
+        [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(E2E_BACKEND_PORT)],
         cwd=BACKEND_DIR,
         env=backend_env,
         stdout=subprocess.PIPE,
@@ -204,9 +200,10 @@ def live_e2e_servers(tmp_path_factory):
             "DISABLE_HMR": "true",
         }
     )
-    vite_bin = os.path.join(ROOT_DIR, "node_modules", ".bin", "vite")
+    node_bin = shutil.which("node") or "node"
+    vite_js = os.path.join(ROOT_DIR, "node_modules", "vite", "bin", "vite.js")
     frontend_proc = subprocess.Popen(
-        [vite_bin, "--port", str(E2E_FRONTEND_PORT), "--host", "127.0.0.1", "--bypass-lock"],
+        [node_bin, vite_js, "--port", str(E2E_FRONTEND_PORT), "--host", "127.0.0.1"],
         cwd=ROOT_DIR,
         env=frontend_env,
         stdout=subprocess.PIPE,
@@ -243,7 +240,7 @@ def test_full_end_to_end_user_journeys(live_e2e_servers, tmp_path):
     page_errors: list[str] = []
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(executable_path=CHROME_EXEC, headless=True)
+        browser = p.chromium.launch(headless=True)
         context = browser.new_context(accept_downloads=True, viewport={"width": 1440, "height": 900})
         page = context.new_page()
         page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)

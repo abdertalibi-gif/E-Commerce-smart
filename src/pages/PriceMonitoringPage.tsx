@@ -48,7 +48,6 @@ export function PriceMonitoringPage({
     <div className="space-y-6">
       <LiveStatusBanner
         lang={lang}
-        sourceLabel="FastAPI ML Anomaly Alerts (/api/v1/ml/anomalies)"
         lastUpdatedAt={anomalies.last_trained_at ?? null}
       />
 

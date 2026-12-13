@@ -30,6 +30,7 @@ def client_and_db():
             db.close()
 
     test_settings = Settings(
+        app_env="test",
         database_url="sqlite://",
         scraper_api_key="test-secret-sdia-key",
         scheduler_enabled=False,
@@ -292,4 +293,39 @@ def test_unverified_records_excluded_from_live_endpoints(client_and_db):
     stats = client.get("/api/v1/statistics/overview").json()
     assert stats["max_price"] == 12150.0
     assert stats["total_reviews"] == 2
+
+
+def test_live_version_fingerprint_tracks_real_changes(client_and_db):
+    client, TestingSessionLocal = client_and_db
+
+    first = client.get("/api/v1/live/version")
+    assert first.status_code == 200
+    first_body = first.json()
+    assert first_body["fingerprint"]
+    assert first_body["changes"]["products"]["rows"] == 2
+    assert first_body["changes"]["prices"]["rows"] == 4
+    assert first_body["database"] == "sqlite"
+
+    # Aucune modification : l'empreinte doit rester identique.
+    second = client.get("/api/v1/live/version")
+    assert second.status_code == 200
+    assert second.json()["fingerprint"] == first_body["fingerprint"]
+
+    # Ajout réel d'un produit : l'empreinte doit changer immédiatement.
+    db = TestingSessionLocal()
+    product_service.upsert_product(
+        db,
+        name="Live Sync Test Product",
+        brand="TestBrand",
+        model_ref="LIVE-SYNC-TEST-001",
+        category="Tests",
+    )
+    db.commit()
+    db.close()
+
+    third = client.get("/api/v1/live/version")
+    assert third.status_code == 200
+    third_body = third.json()
+    assert third_body["fingerprint"] != first_body["fingerprint"]
+    assert third_body["changes"]["products"]["rows"] == 3
 

@@ -76,7 +76,6 @@ export function SentimentAnalysisPage({
     <div className="space-y-6">
       <LiveStatusBanner
         lang={lang}
-        sourceLabel="FastAPI NLP Pipeline (/api/v1/ml/sentiment/*)"
         lastUpdatedAt={overview.last_trained_at}
       />
 

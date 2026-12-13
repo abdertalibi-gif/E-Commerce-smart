@@ -42,6 +42,7 @@ def test_alembic_migrations_upgrade_head(tmp_path, monkeypatch):
     db_path = tmp_path / "alembic_verify.db"
     db_url = f"sqlite:///{db_path}"
     monkeypatch.setenv("DATABASE_URL", db_url)
+    monkeypatch.setenv("APP_ENV", "test")
     get_settings.cache_clear()
 
     backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
@@ -89,6 +90,7 @@ def test_product_mutation_auth_and_payload_limit():
             db.close()
 
     test_settings = Settings(
+        app_env="test",
         database_url="sqlite://",
         scraper_api_key="part4-security-key",
         scheduler_enabled=False,

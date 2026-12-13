@@ -82,7 +82,6 @@ export function MarketTrendsPage({
     <div className="space-y-6">
       <LiveStatusBanner
         lang={lang}
-        sourceLabel="FastAPI Market Trends & EDA (/api/v1/statistics/market-trends)"
         lastUpdatedAt={trends.last_updated_at}
       />
 

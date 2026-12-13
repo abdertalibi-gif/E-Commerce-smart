@@ -5,11 +5,27 @@ import logging
 from fastapi import Depends, FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.api.routes import competitors, ml, prices, products, reports, reviews, scraping, statistics
+from app.api.routes import (
+    competitors,
+    live,
+    ml,
+    prices,
+    products,
+    reports,
+    reviews,
+    scraping,
+    statistics,
+)
 from app.core.config import get_settings
-from app.core.database import Base, check_database_health, engine, get_db
+from app.core.database import (
+    check_database_health,
+    engine,
+    get_db,
+    verify_runtime_database,
+)
 from app.scheduler.jobs import scheduler_manager
 from app.schemas import HealthResponse
 import app.models  # noqa: F401
@@ -25,8 +41,18 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    if settings.app_env.strip().lower() != "production":
-        Base.metadata.create_all(bind=engine)
+    verify_runtime_database(engine)
+    with engine.connect() as connection:
+        connection.execute(text("SELECT 1"))
+        database_name = connection.execute(text("SELECT current_database()")).scalar_one()
+    host = (engine.url.host or "").lower()
+    provider = "neon" if host.endswith("neon.tech") else "postgresql"
+    logger.info(
+        "Runtime database verified: dialect=%s provider=%s database=%s (schema managed by Alembic).",
+        engine.dialect.name,
+        provider,
+        database_name,
+    )
     scheduler_manager.start()
     logger.info("API started in '%s' mode.", settings.app_env)
     try:
@@ -107,3 +133,4 @@ app.include_router(scraping.router, prefix=settings.api_v1_prefix)
 app.include_router(statistics.router, prefix=settings.api_v1_prefix)
 app.include_router(ml.router, prefix=settings.api_v1_prefix)
 app.include_router(reports.router, prefix=settings.api_v1_prefix)
+app.include_router(live.router, prefix=settings.api_v1_prefix)
