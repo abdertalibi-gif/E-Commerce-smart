@@ -11,6 +11,7 @@ import {
   MessageSquareText,
   PackageSearch,
   Settings,
+  ShieldCheck,
   Sparkles,
   TrendingUp,
   Users,
@@ -53,6 +54,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { id: 'monitoring', icon: BellRing },
       { id: 'sources', icon: Database },
+      { id: 'quality', icon: ShieldCheck },
       { id: 'reports', icon: FileSpreadsheet },
       { id: 'settings', icon: Settings },
     ],
@@ -116,7 +118,8 @@ export function Sidebar({
             <ul className="space-y-0.5">
               {group.items.map(({ id, icon: Icon }) => {
                 const isActive = activePage === id;
-                const label = PAGE_META[id][lang].navLabel;
+                const pageMeta = PAGE_META[id] ?? {};
+                const label = pageMeta[lang]?.navLabel ?? 'Nav';
                 return (
                   <li key={id}>
                     <button

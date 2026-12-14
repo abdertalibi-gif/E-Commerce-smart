@@ -18,6 +18,9 @@ Ce document répertorie toutes les variables d’environnement supportées par l
 | `SCRAPE_INTERVAL_HOURS` | `12` | Fréquence par défaut des tâches de scraping programmées. |
 | `SCRAPER_REQUEST_TIMEOUT_SEC` | `12` | Timeout HTTP pour les requêtes de scraping. |
 | `SCRAPER_MIN_DELAY_SEC` | `2.5` | Délai minimal de politesse (rate limiting) entre deux requêtes vers un même domaine. |
+| `RATE_LIMIT_ENABLED` | `true` | Active la limitation des POST coûteux (désactivée en mode test). |
+| `RATE_LIMIT_WINDOW_SEC` | `60` | Fenêtre de limitation en secondes. |
+| `RATE_LIMIT_MAX_REQUESTS` | `30` | Nombre maximal de requêtes par fenêtre et par IP/route. |
 | `ML_ARTIFACTS_DIR` | `app/ml/artifacts` | Répertoire de stockage des modèles sérialisés (`.joblib`). |
 | `UVICORN_WORKERS` | `1` | Nombre de processus ouvriers Uvicorn. |
 

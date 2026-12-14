@@ -4,8 +4,15 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.security import require_scraper_auth
-from app.schemas import PaginatedResponse, ProductCreate, ProductDetailOut, ProductOut
-from app.services import product_service
+from app.schemas import (
+    LatestPriceOut,
+    PaginatedResponse,
+    PriceHistoryResponse,
+    ProductCreate,
+    ProductDetailOut,
+    ProductOut,
+)
+from app.services import price_service, product_service
 
 router = APIRouter(prefix="/products", tags=["Products"])
 
@@ -16,6 +23,7 @@ def get_products(
     category: Optional[str] = Query(default=None, max_length=120),
     platform: Optional[str] = Query(default=None, max_length=64),
     brand: Optional[str] = Query(default=None, max_length=120),
+    currency: Optional[str] = Query(default=None, max_length=8),
     sort_by: str = Query(
         default="created_at_desc",
         pattern="^(created_at_desc|price_asc|price_desc|rating_desc)$",
@@ -30,10 +38,41 @@ def get_products(
         category=category,
         platform=platform,
         brand=brand,
+        currency=currency,
         sort_by=sort_by,
         page=page,
         page_size=page_size,
     )
+
+
+@router.get("/{product_id}/price-history", response_model=PriceHistoryResponse)
+def get_product_price_history(
+    product_id: int,
+    seller_id: Optional[int] = Query(default=None, ge=1),
+    db: Session = Depends(get_db),
+):
+    res = price_service.get_price_history_for_product(db, product_id, seller_id=seller_id)
+    if not res:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Historique introuvable pour le produit #{product_id}.",
+        )
+    return res
+
+
+@router.get("/{product_id}/latest-price", response_model=LatestPriceOut)
+def get_product_latest_price(
+    product_id: int,
+    seller_id: Optional[int] = Query(default=None, ge=1),
+    db: Session = Depends(get_db),
+):
+    res = price_service.get_latest_price_for_product(db, product_id, seller_id=seller_id)
+    if not res:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Produit #{product_id} introuvable.",
+        )
+    return res
 
 
 @router.get("/{product_id}", response_model=ProductDetailOut)
@@ -71,5 +110,6 @@ def create_product(payload: ProductCreate, db: Session = Depends(get_db)):
         image_url=prod.image_url,
         source=prod.source or "manual",
         source_url=prod.source_url,
+        currency=None,
         created_at=prod.created_at,
     )

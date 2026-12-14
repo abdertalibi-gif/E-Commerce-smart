@@ -14,12 +14,18 @@ from app.models.ml_models import (
     ProductClusteringResult,
     SentimentAnalysisResult,
 )
+from app.core.categories import normalize_category
+from app.core.urls import sanitize_public_url
 from app.models.price_history import PriceHistory
 from app.models.product import Product
 from app.models.review import Review
 from app.models.scraping_job import ScrapingJob
 from app.models.seller import Seller
 from app.schemas.schemas import ReportFilterRequest, ReportPreviewOut
+
+
+def _normalize_utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
 
 def resolve_date_bounds(
@@ -29,8 +35,8 @@ def resolve_date_bounds(
 ) -> tuple[Optional[datetime], Optional[datetime], str]:
     now = datetime.now(timezone.utc)
     if custom_start or custom_end:
-        start = custom_start or (now - timedelta(days=365))
-        end = custom_end or now
+        start = _normalize_utc(custom_start) if custom_start else (now - timedelta(days=365))
+        end = _normalize_utc(custom_end) if custom_end else now
         return start, end, f"{start.strftime('%d/%m/%Y')} au {end.strftime('%d/%m/%Y')}"
     p = (period or "all").lower().strip()
     if p == "7d":
@@ -39,6 +45,8 @@ def resolve_date_bounds(
         return now - timedelta(days=30), now, "30 derniers jours"
     if p == "90d":
         return now - timedelta(days=90), now, "90 derniers jours"
+    if p == "12m":
+        return now - timedelta(days=365), now, "12 derniers mois"
     return None, None, "Toute la période disponible (Historique complet)"
 
 
@@ -79,11 +87,17 @@ def fetch_report_data(db: Session, filters: ReportFilterRequest) -> Dict[str, An
 
     prices = db.execute(pr_query).scalars().all() if product_ids else []
 
-    # Mapper les offres de prix les plus récentes par produit
+    # Mapper le prix le plus récent par produit ET par (produit, vendeur, devise) pour les statistiques
     latest_price_by_product: Dict[int, PriceHistory] = {}
+    latest_offer_by_pair: Dict[tuple[int, int, str], PriceHistory] = {}
     for pr in prices:
         if pr.product_id not in latest_price_by_product:
             latest_price_by_product[pr.product_id] = pr
+        curr_code = (pr.currency or "").strip().upper()
+        if curr_code:
+            pair_key = (pr.product_id, pr.seller_id, curr_code)
+            if pair_key not in latest_offer_by_pair:
+                latest_offer_by_pair[pair_key] = pr
 
     # 4. Avis Clients Authentiques
     rev_query = (
@@ -144,11 +158,11 @@ def fetch_report_data(db: Session, filters: ReportFilterRequest) -> Dict[str, An
     # 6. Scraping Jobs / Sources
     jobs = db.query(ScrapingJob).order_by(ScrapingJob.started_at.desc()).limit(20).all()
 
-    # Statistiques et agrégats calculés STRICTEMENT sur les données réelles
+    # Statistiques et agrégats calculés STRICTEMENT sur les derniers relevés par offre (sans surpondérer l'historique ni mélanger les devises)
     currencies_map: Dict[str, List[float]] = {}
-    for pr in prices:
-        curr = (pr.currency or "MAD").upper()
-        if pr.price and float(pr.price) > 0:
+    for pr in latest_offer_by_pair.values():
+        curr = (pr.currency or "").strip().upper()
+        if curr and pr.price is not None and float(pr.price) > 0:
             currencies_map.setdefault(curr, []).append(float(pr.price))
 
     price_stats_by_currency = [
@@ -158,10 +172,15 @@ def fetch_report_data(db: Session, filters: ReportFilterRequest) -> Dict[str, An
             "min": round(float(np.min(vals)), 2) if vals else 0.0,
             "max": round(float(np.max(vals)), 2) if vals else 0.0,
             "avg": round(float(np.mean(vals)), 2) if vals else 0.0,
-            "std": round(float(np.std(vals)), 2) if len(vals) > 1 else 0.0,
+            "std": round(float(np.std(vals, ddof=1)), 2) if len(vals) > 1 else 0.0,
         }
         for curr, vals in sorted(currencies_map.items())
     ]
+    primary_currency = (
+        max(price_stats_by_currency, key=lambda s: s["count"])["currency"]
+        if price_stats_by_currency
+        else None
+    )
 
     # Répartition des avis
     rating_counts = {1: 0, 2: 0, 3: 0, 4: 0, 5: 0}
@@ -187,33 +206,38 @@ def fetch_report_data(db: Session, filters: ReportFilterRequest) -> Dict[str, An
                 "name": p.name,
                 "brand": p.brand or "Non spécifiée",
                 "model_ref": p.model_ref,
-                "category": p.category,
-                "current_price": float(latest_pr.price) if (latest_pr and latest_pr.price) else None,
-                "currency": latest_pr.currency.upper() if latest_pr else "MAD",
-                "seller_name": seller_obj.name if seller_obj else (p.source or "N/A"),
-                "platform": seller_obj.platform if seller_obj else "N/A",
+                "category": normalize_category(p.category),
+                "current_price": float(latest_pr.price) if (latest_pr and latest_pr.price is not None) else None,
+                "currency": latest_pr.currency.upper() if (latest_pr and latest_pr.currency) else None,
+                "seller_name": seller_obj.name if seller_obj else (p.source or "Non disponible"),
+                "platform": seller_obj.platform if seller_obj else "Non disponible",
                 "availability": latest_pr.availability if latest_pr else "unverified",
-                "source_url": p.source_url or (latest_pr.source_url if latest_pr else None) or "N/A",
-                "source": p.source or "jumia",
+                "source_url": sanitize_public_url(
+                    p.source_url or (latest_pr.source_url if latest_pr else None)
+                ),
+                "source": p.source or "Non disponible",
                 "collected_at": latest_pr.collected_at if latest_pr else p.created_at,
             }
         )
 
-    # Répartition des vendeurs et parts d'offres
-    seller_prod_counts: Dict[str, Dict[str, Any]] = {}
-    for item in enriched_products:
-        s_name = item["seller_name"]
-        if s_name not in seller_prod_counts:
-            seller_prod_counts[s_name] = {
-                "name": s_name,
-                "platform": item["platform"],
+    # Répartition des vendeurs strictement isolée par (seller_id, currency) sur toutes les offres récentes
+    seller_curr_buckets: Dict[tuple[int, str], Dict[str, Any]] = {}
+    for (_pid, sid, curr), pr in latest_offer_by_pair.items():
+        s_obj = seller_map.get(sid)
+        if not s_obj:
+            continue
+        bkey = (sid, curr)
+        if bkey not in seller_curr_buckets:
+            seller_curr_buckets[bkey] = {
+                "name": s_obj.name,
+                "platform": s_obj.platform,
                 "count": 0,
                 "prices": [],
-                "currency": item["currency"],
+                "currency": curr,
             }
-        seller_prod_counts[s_name]["count"] += 1
-        if item["current_price"] is not None:
-            seller_prod_counts[s_name]["prices"].append(item["current_price"])
+        seller_curr_buckets[bkey]["count"] += 1
+        if pr.price is not None and float(pr.price) > 0:
+            seller_curr_buckets[bkey]["prices"].append(float(pr.price))
 
     competitors_summary = [
         {
@@ -223,7 +247,7 @@ def fetch_report_data(db: Session, filters: ReportFilterRequest) -> Dict[str, An
             "avg_price": round(float(np.mean(s["prices"])), 2) if s["prices"] else None,
             "currency": s["currency"],
         }
-        for s in seller_prod_counts.values()
+        for s in seller_curr_buckets.values()
     ]
 
     active_sources = sorted(list({p.source for p in products if p.source}))
@@ -233,6 +257,7 @@ def fetch_report_data(db: Session, filters: ReportFilterRequest) -> Dict[str, An
         "title": filters.title or "SMART E-COMMERCE INTELLIGENCE",
         "generated_at": datetime.now(timezone.utc),
         "period_label": period_label,
+        "primary_currency": primary_currency,
         "source_filter": filters.source or "all",
         "category_filter": filters.category or "all",
         "sections": filters.sections or [],

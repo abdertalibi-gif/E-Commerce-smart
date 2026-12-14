@@ -102,12 +102,13 @@ def get_ml_status(db: Session = Depends(get_db)):
             "message": latest.error_message if latest and latest.error_message else None,
         }
 
-    # Prévision évaluée dynamiquement à la demande
+    # Prévision : vérifier le dernier run s'il existe, sinon readiness
+    latest_fc = _latest_run_by_type(db, "forecasting")
     model_states["forecasting"] = {
         "state": "ready" if quality["readiness"]["forecasting"] else "insufficient_data",
         "eligible_series": quality["counts"]["forecast_eligible_series"],
-        "last_trained_at": None,
-        "metrics": None,
+        "last_trained_at": latest_fc.trained_at.isoformat() if latest_fc else None,
+        "metrics": _parse_metrics(latest_fc),
     }
 
     last_updated = runs[0].trained_at.isoformat() if runs else None
@@ -251,10 +252,15 @@ def get_product_sentiment(product_id: int, db: Session = Depends(get_db)):
     if not product:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Produit introuvable.")
 
+    latest_run = _latest_run_by_type(db, "sentiment")
+    model_ready = bool(latest_run and latest_run.status == "success" and sentiment_artifacts_exist())
+
     sent_results = (
         db.query(SentimentAnalysisResult)
         .filter(SentimentAnalysisResult.product_id == product_id)
         .all()
+        if model_ready
+        else []
     )
     if not sent_results:
         reviews_count = (
@@ -267,7 +273,11 @@ def get_product_sentiment(product_id: int, db: Session = Depends(get_db)):
         )
         return {
             "product_id": product_id,
-            "model_status": "not_trained" if reviews_count > 0 else "insufficient_data",
+            "model_status": (
+                "insufficient_data"
+                if (latest_run and latest_run.status == "insufficient_data") or reviews_count == 0
+                else "not_trained"
+            ),
             "total_reviews": reviews_count,
             "total_analyzed": 0,
             "positive": 0,
@@ -382,7 +392,15 @@ def get_price_anomalies(db: Session = Depends(get_db)):
 
 @router.get("/forecast/{product_id}")
 def get_price_forecast(product_id: int, db: Session = Depends(get_db)):
-    res = forecast_product_price(db, product_id)
+    res = forecast_product_price(db, product_id, persist=False)
+    if res.get("status") == "not_found":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Produit introuvable.")
+    return res
+
+
+@router.post("/forecast/{product_id}", dependencies=[Depends(require_scraper_auth)])
+def post_price_forecast(product_id: int, db: Session = Depends(get_db)):
+    res = forecast_product_price(db, product_id, persist=True)
     if res.get("status") == "not_found":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Produit introuvable.")
     return res
@@ -395,7 +413,7 @@ def list_price_recommendations(db: Session = Depends(get_db)):
     products = {p.id: p for p in db.query(Product).all()}
     if not latest_run:
         return {"model_status": "not_trained", "total": 0, "recommendations": []}
-    if latest_run.status == "insufficient_data" and not recs:
+    if latest_run.status != "success" or not recs:
         return {
             "model_status": "insufficient_data",
             "total": 0,

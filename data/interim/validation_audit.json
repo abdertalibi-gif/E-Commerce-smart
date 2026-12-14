@@ -1,0 +1,31 @@
+{
+  "generated_at": "2026-12-13T17:29:45.604153+00:00",
+  "raw_counts": {
+    "products": 220,
+    "prices": 291,
+    "reviews": 5,
+    "scraping_jobs": 23
+  },
+  "validation_findings": {
+    "category_normalizations": 73,
+    "invalid_or_login_product_urls_masked": 9,
+    "invalid_or_login_price_urls_masked": 9,
+    "duplicate_product_name_rows": 50,
+    "rejected_prices": 0,
+    "rejected_reviews": 0,
+    "duplicate_reviews_filtered": 0
+  },
+  "missing_values_cleaned_products": {
+    "product_id": 0,
+    "name": 0,
+    "brand": 0,
+    "model_ref": 0,
+    "category": 0,
+    "source": 0,
+    "source_url": 9,
+    "url_is_valid": 0,
+    "is_duplicate_name": 0,
+    "description": 128,
+    "created_at": 0
+  }
+}

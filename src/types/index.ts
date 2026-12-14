@@ -9,6 +9,7 @@ export type PageId =
   | 'ai-insights'
   | 'monitoring'
   | 'sources'
+  | 'quality'
   | 'reports'
   | 'settings';
 
@@ -39,7 +40,8 @@ export interface Product {
   category: string;
   platform: PlatformName;
   seller: string;
-  currentPrice: number;
+  // Null means "no verified price observed yet" — never display 0 as a price.
+  currentPrice: number | null;
   previousPrice?: number;
   currency?: string;
   rating: number | null;
@@ -82,12 +84,12 @@ export interface PriceComparisonEntry {
   comparable?: boolean;
   coherenceWarnings?: string[];
   offers: PlatformOffer[];
-  minPrice: number;
-  maxPrice: number;
-  spreadAmount: number;
-  spreadPct: number;
+  minPrice: number | null;
+  maxPrice: number | null;
+  spreadAmount: number | null;
+  spreadPct: number | null;
   cheapestPlatform: PlatformName;
-  lastCollectedAt: string;
+  lastCollectedAt: string | null;
 }
 
 export interface CompetitorProfile {
@@ -96,15 +98,15 @@ export interface CompetitorProfile {
   platform: PlatformName;
   websiteUrl?: string;
   productsTracked: number;
-  avgPriceMad: number;
+  avgPriceMad: number | null;
   currency?: string | null;
-  priceIndexVsMarket: number; // 100 = market average
+  priceIndexVsMarket: number | null; // 100 = market average on matched basket
   avgRating: number | null;
   totalReviews: number;
   topCategories: string[];
-  stockReliabilityPct: number;
-  avgPriceGapPct: number;
-  positioning: 'Leader Prix' | 'Compétitif' | 'Milieu de Gamme' | 'Premium';
+  stockReliabilityPct: number | null;
+  avgPriceGapPct: number | null;
+  positioning: 'Leader Prix' | 'Compétitif' | 'Milieu de Gamme' | 'Premium' | 'Non disponible';
 }
 
 export type SentimentPolarity = 'positive' | 'neutral' | 'negative';
@@ -141,9 +143,17 @@ export interface ScrapingJobRecord {
   id: number;
   source: string;
   status: string;
+  monitorStatus?: string;
   startedAt: string;
   finishedAt: string | null;
+  durationSeconds?: number | null;
   productsCollected: number;
+  productsExamined?: number | null;
+  pricesDetected?: number | null;
+  priceChanges?: number | null;
+  pricesUnchanged?: number | null;
+  rejectedCount?: number | null;
+  errorCount?: number | null;
   errors: string | null;
 }
 
@@ -155,17 +165,89 @@ export interface LiveDataSourceItem {
   automationPolicy: string;
   scraperMode: string;
   isExecutable: boolean;
+  enabled?: boolean;
   connectionStatus: string;
+  monitorStatus?: string;
+  intervalSeconds?: number;
   lastCollectedAt: string | null;
+  lastCheckedAt?: string | null;
+  lastChangedAt?: string | null;
+  nextRunAt?: string | null;
+  stale?: boolean;
+  dataAgeSeconds?: number | null;
   productsScraped: number;
+  productsExamined?: number;
+  pricesChanged?: number;
+  pricesUnchanged?: number;
+  rejectedCount?: number;
+  errorCount?: number;
+  durationSeconds?: number | null;
   lastJobStatus: string | null;
   notes: string;
+}
+
+export interface ScrapingNextRunItem {
+  source: string;
+  enabled: boolean;
+  monitorStatus: string;
+  intervalSeconds: number;
+  timezone: string;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  reason?: string | null;
+}
+
+export interface DashboardRefreshStatus {
+  serverTime: string;
+  schedulerRunning: boolean;
+  scrapeIntervalSeconds: number;
+  recommendedPollSeconds: number;
+  lastCollectionAt: string | null;
+  lastPriceChangeAt: string | null;
+  nextScheduledRunAt: string | null;
+  activeSourcesCount: number;
+  unavailableSourcesCount: number;
+  blockedSourcesCount: number;
+  disabledSourcesCount: number;
+  productsVerifiedCount: number;
+  pricesChangedCount: number;
+  pricesUnchangedCount: number;
+  collectionErrorsCount: number;
+  rejectedRecordsCount: number;
+  staleObservationsCount: number;
+  staleThresholdHours: number;
+  sources: LiveDataSourceItem[];
+}
+
+export interface LatestPriceInfo {
+  productId: number;
+  productName: string;
+  modelRef: string;
+  sellerId: number | null;
+  sellerName: string | null;
+  platform: string | null;
+  currentPrice: number | null;
+  previousPrice: number | null;
+  variationAmount: number | null;
+  variationPct: number | null;
+  currency: string | null;
+  availability: string;
+  source: string;
+  sourceUrl: string | null;
+  verificationStatus: string;
+  priceObservedAt: string | null;
+  lastCheckedAt: string | null;
+  lastChangedAt: string | null;
+  isStale: boolean;
+  dataAgeSeconds: number | null;
+  observationsCount: number;
 }
 
 export interface AppPreferences {
   backendApiUrl: string;
   defaultCurrency: Currency;
   scrapingIntervalHours: number;
+  refreshIntervalSec?: number;
   emailAlertsEnabled: boolean;
   autoCsvBom: boolean;
 }
@@ -208,6 +290,9 @@ export interface MlStatusResponse {
 }
 
 export interface MlDataQualityResponse {
+  quality_score?: number;
+  status_breakdown?: Record<string, number>;
+  freshness_rules_days?: Record<string, number>;
   counts: {
     products: number;
     sellers: number;
@@ -215,6 +300,12 @@ export interface MlDataQualityResponse {
     reviews: number;
     valid_reviews: number;
     forecast_eligible_series: number;
+    unverified_prices?: number;
+    unverified_reviews?: number;
+    stale_observations?: number;
+    missing_product_urls?: number;
+    missing_price_urls?: number;
+    duplicate_product_names?: number;
   };
   missing_product_names: number;
   duplicate_skus: number;
@@ -394,7 +485,11 @@ export interface MlAnomaliesResponse {
 
 export interface MlForecastResponse {
   status: 'success' | 'insufficient_data' | 'not_found';
+  model_name?: string;
+  model_version?: string;
+  validation_status?: string;
   product_id?: number;
+  seller_id?: number;
   product_name?: string;
   currency?: string;
   observations?: number;
@@ -417,6 +512,7 @@ export interface MlForecastResponse {
     lower_bound: number;
     upper_bound: number;
   }[];
+  limitation_note?: string | null;
   message?: string;
 }
 

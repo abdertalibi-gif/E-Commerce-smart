@@ -121,7 +121,7 @@ export function CompetitorsPage({
           <CardContent>
             <div className="h-72 w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={filtered} margin={{ top: 10, right: 16, left: 0, bottom: 20 }}>
+                <BarChart data={filtered.filter((c) => c.priceIndexVsMarket !== null)} margin={{ top: 10, right: 16, left: 0, bottom: 20 }}>
                   <CartesianGrid stroke="var(--chart-grid)" strokeDasharray="3 3" vertical={false} />
                   <XAxis
                     dataKey="sellerName"
@@ -176,7 +176,7 @@ export function CompetitorsPage({
           <CardContent>
             <div className="h-72 w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={filtered} margin={{ top: 10, right: 16, left: 0, bottom: 20 }}>
+                <BarChart data={filtered.filter((c) => c.priceIndexVsMarket !== null)} margin={{ top: 10, right: 16, left: 0, bottom: 20 }}>
                   <CartesianGrid stroke="var(--chart-grid)" strokeDasharray="3 3" vertical={false} />
                   <XAxis
                     dataKey="sellerName"
@@ -282,23 +282,27 @@ export function CompetitorsPage({
                         {c.productsTracked}
                       </td>
                       <td className="py-3.5 px-4 text-right font-mono tabular-nums whitespace-nowrap">
-                        {formatCurrency(c.avgPriceMad, currency, c.currency ?? 'MAD')}
+                        {c.avgPriceMad !== null
+                          ? formatCurrency(c.avgPriceMad, currency, c.currency)
+                          : 'Non disponible'}
                       </td>
                       <td
                         className={`py-3.5 px-4 text-right font-mono tabular-nums whitespace-nowrap ${
-                          c.avgPriceGapPct < 0 ? 'text-[#10B981]' : 'text-[#F59E0B]'
+                          c.avgPriceGapPct !== null && c.avgPriceGapPct < 0
+                            ? 'text-[#10B981]'
+                            : 'text-[#F59E0B]'
                         }`}
                       >
-                        {formatPercent(c.avgPriceGapPct)}
+                        {c.avgPriceGapPct !== null ? formatPercent(c.avgPriceGapPct) : 'Non disponible'}
                       </td>
                       <td className="py-3.5 px-4 text-right font-mono tabular-nums whitespace-nowrap">
                         <span className="inline-flex items-center gap-1">
                           <Star className="h-3.5 w-3.5 text-[#F59E0B] fill-[#F59E0B]" />
-                          {c.avgRating !== null ? c.avgRating.toFixed(1) : '—'}
+                          {c.avgRating !== null ? c.avgRating.toFixed(1) : 'Non disponible'}
                         </span>
                       </td>
                       <td className="py-3.5 px-4 text-xs text-[var(--text-secondary)]">
-                        {c.topCategories.join(' · ') || '—'}
+                        {c.topCategories.join(' · ') || 'Non disponible'}
                       </td>
                       <td className="py-3.5 px-4 text-xs font-medium text-[var(--text-primary)] whitespace-nowrap">
                         {c.positioning}

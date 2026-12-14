@@ -1,6 +1,26 @@
 from datetime import datetime
-from typing import Generic, List, Optional, TypeVar
-from pydantic import BaseModel, ConfigDict, Field
+from typing import Generic, List, Literal, Optional, TypeVar
+from urllib.parse import urlparse
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.core.urls import sanitize_public_url
+
+
+def _validate_http_url(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("URL invalide : seuls les schémas http:// et https:// sont autorisés.")
+    return cleaned
+
+
+def _public_source_url(value: Optional[str]) -> Optional[str]:
+    """Never expose a login/checkout page as the provenance of a record."""
+    return sanitize_public_url(value)
 
 T = TypeVar("T")
 
@@ -46,6 +66,11 @@ class PriceOfferOut(BaseModel):
     verification_status: str = "verified"
     collected_at: datetime
 
+    @field_validator("source_url", mode="before")
+    @classmethod
+    def sanitize_source_url(cls, value: Optional[str]) -> Optional[str]:
+        return _public_source_url(value)
+
 
 class ProductOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -62,7 +87,7 @@ class ProductOut(BaseModel):
     created_at: datetime
     latest_price: Optional[float] = None
     previous_price: Optional[float] = None
-    currency: str = "MAD"
+    currency: Optional[str] = None
     platform: Optional[str] = None
     seller_name: Optional[str] = None
     availability: str = "unverified"
@@ -70,6 +95,11 @@ class ProductOut(BaseModel):
     avg_rating: Optional[float] = None
     review_count: int = 0
     last_collected_at: Optional[datetime] = None
+
+    @field_validator("source_url", mode="before")
+    @classmethod
+    def sanitize_source_url(cls, value: Optional[str]) -> Optional[str]:
+        return _public_source_url(value)
 
 
 class ProductDetailOut(ProductOut):
@@ -84,6 +114,11 @@ class ProductCreate(BaseModel):
     description: Optional[str] = None
     image_url: Optional[str] = Field(default=None, max_length=512)
     source_url: Optional[str] = Field(default=None, max_length=512)
+
+    @field_validator("image_url", "source_url")
+    @classmethod
+    def check_urls(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_http_url(value)
 
 
 class PriceHistoryPointOut(BaseModel):
@@ -102,13 +137,53 @@ class PriceHistoryPointOut(BaseModel):
     variation_amount: Optional[float] = None
     variation_pct: Optional[float] = None
 
+    @field_validator("source_url", mode="before")
+    @classmethod
+    def sanitize_source_url(cls, value: Optional[str]) -> Optional[str]:
+        return _public_source_url(value)
+
 
 class PriceHistoryResponse(BaseModel):
     product_id: int
     product_name: str
     model_ref: str
     total_points: int
+    currency: Optional[str] = None
+    last_checked_at: Optional[datetime] = None
+    last_changed_at: Optional[datetime] = None
+    is_stale: bool = False
+    data_age_seconds: Optional[int] = None
+    insufficient_history: bool = False
     history: List[PriceHistoryPointOut]
+
+
+class LatestPriceOut(BaseModel):
+    product_id: int
+    product_name: str
+    model_ref: str
+    seller_id: Optional[int] = None
+    seller_name: Optional[str] = None
+    platform: Optional[str] = None
+    current_price: Optional[float] = None
+    previous_price: Optional[float] = None
+    variation_amount: Optional[float] = None
+    variation_pct: Optional[float] = None
+    currency: Optional[str] = None
+    availability: str = "unverified"
+    source: str = "manual"
+    source_url: Optional[str] = None
+    verification_status: str = "unverified"
+    price_observed_at: Optional[datetime] = None
+    last_checked_at: Optional[datetime] = None
+    last_changed_at: Optional[datetime] = None
+    is_stale: bool = False
+    data_age_seconds: Optional[int] = None
+    observations_count: int = 0
+
+    @field_validator("source_url", mode="before")
+    @classmethod
+    def sanitize_source_url(cls, value: Optional[str]) -> Optional[str]:
+        return _public_source_url(value)
 
 
 class ComparisonOfferOut(BaseModel):
@@ -122,6 +197,11 @@ class ComparisonOfferOut(BaseModel):
     source_url: Optional[str] = None
     verification_status: str = "verified"
     collected_at: datetime
+
+    @field_validator("source_url", mode="before")
+    @classmethod
+    def sanitize_source_url(cls, value: Optional[str]) -> Optional[str]:
+        return _public_source_url(value)
 
 
 class ComparisonResponse(BaseModel):
@@ -148,13 +228,13 @@ class CompetitorOut(BaseModel):
     platform: str
     website_url: str
     products_tracked: int
-    avg_price: float
+    avg_price: Optional[float] = None
     currency: Optional[str] = None
-    price_index_vs_market: float
+    price_index_vs_market: Optional[float] = None
     avg_rating: Optional[float] = None
     total_reviews: int
     top_categories: List[str]
-    stock_reliability_pct: float
+    stock_reliability_pct: Optional[float] = None
 
 
 class ReviewOut(BaseModel):
@@ -172,6 +252,11 @@ class ReviewOut(BaseModel):
     verification_status: str = "verified"
     review_date: datetime
     collected_at: datetime
+
+    @field_validator("source_url", mode="before")
+    @classmethod
+    def sanitize_source_url(cls, value: Optional[str]) -> Optional[str]:
+        return _public_source_url(value)
 
 
 class OverviewStatisticsOut(BaseModel):
@@ -202,6 +287,11 @@ class ScrapingJobCreate(BaseModel):
     target_url: Optional[str] = Field(default=None, max_length=512)
     max_pages: int = Field(default=1, ge=1, le=5)
 
+    @field_validator("target_url")
+    @classmethod
+    def check_target_url(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_http_url(value)
+
 
 class ScrapingJobOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -209,9 +299,17 @@ class ScrapingJobOut(BaseModel):
     id: int
     source: str
     status: str
+    monitor_status: Optional[str] = None
     started_at: datetime
     finished_at: Optional[datetime] = None
+    duration_seconds: Optional[float] = None
     products_collected: int
+    products_examined: Optional[int] = None
+    prices_detected: Optional[int] = None
+    price_changes: Optional[int] = None
+    prices_unchanged: Optional[int] = None
+    rejected_count: Optional[int] = None
+    error_count: Optional[int] = None
     errors: Optional[str] = None
 
 
@@ -223,16 +321,79 @@ class DataSourceStatusOut(BaseModel):
     automation_policy: str
     scraper_mode: str
     is_executable: bool
+    enabled: bool = True
     connection_status: str
+    monitor_status: str = "ACTIVE"
+    interval_seconds: int = 300
     last_collected_at: Optional[datetime] = None
+    last_checked_at: Optional[datetime] = None
+    last_changed_at: Optional[datetime] = None
+    next_run_at: Optional[datetime] = None
+    stale: bool = False
+    data_age_seconds: Optional[int] = None
     products_scraped: int
+    products_examined: int = 0
+    prices_changed: int = 0
+    prices_unchanged: int = 0
+    rejected_count: int = 0
+    error_count: int = 0
+    duration_seconds: Optional[float] = None
     last_job_status: Optional[str] = None
     notes: str
 
 
+class ScrapingNextRunOut(BaseModel):
+    source: str
+    enabled: bool
+    monitor_status: str
+    interval_seconds: int
+    timezone: str = "UTC"
+    next_run_at: Optional[datetime] = None
+    last_run_at: Optional[datetime] = None
+    reason: Optional[str] = None
+
+
+class ScrapingSystemStatusOut(BaseModel):
+    scheduler_running: bool
+    scrape_enabled: bool
+    scrape_interval_seconds: int
+    timezone: str
+    lock_owner_pid: Optional[int] = None
+    active_sources: int
+    running_sources: int
+    unavailable_sources: int
+    blocked_sources: int
+    disabled_sources: int
+    last_cycle_at: Optional[datetime] = None
+    next_scheduled_run_at: Optional[datetime] = None
+    sources: List[DataSourceStatusOut]
+
+
+class DashboardRefreshStatusOut(BaseModel):
+    server_time: datetime
+    scheduler_running: bool
+    scrape_interval_seconds: int
+    recommended_poll_seconds: int = 30
+    last_collection_at: Optional[datetime] = None
+    last_price_change_at: Optional[datetime] = None
+    next_scheduled_run_at: Optional[datetime] = None
+    active_sources_count: int
+    unavailable_sources_count: int
+    blocked_sources_count: int
+    disabled_sources_count: int
+    products_verified_count: int
+    prices_changed_count: int
+    prices_unchanged_count: int
+    collection_errors_count: int
+    rejected_records_count: int
+    stale_observations_count: int
+    stale_threshold_hours: int
+    sources: List[DataSourceStatusOut]
+
+
 class ReportFilterRequest(BaseModel):
     title: Optional[str] = "SMART E-COMMERCE INTELLIGENCE"
-    period: Optional[str] = "all"  # 'all', '7d', '30d', '90d', 'custom'
+    period: Optional[Literal["all", "7d", "30d", "90d", "12m", "custom"]] = "all"
     start_date: Optional[datetime] = None
     end_date: Optional[datetime] = None
     source: Optional[str] = "all"

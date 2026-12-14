@@ -135,7 +135,7 @@ export function PriceMonitoringPage({
                 <tbody className="divide-y divide-[var(--border-subtle)] text-xs">
                   {anomalies.anomalies.map((a) => {
                     const matchedProd = products.find((p) => Number(p.id) === a.product_id);
-                    const prodCurrency = matchedProd?.currency ?? 'MAD';
+                    const prodCurrency = matchedProd?.currency;
                     const extUrl = safeExternalUrl(matchedProd?.sourceUrl);
                     return (
                       <tr key={a.id}>

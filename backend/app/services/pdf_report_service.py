@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import io
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List
+from xml.sax.saxutils import escape as xml_escape
 
 import matplotlib
 matplotlib.use("Agg")
@@ -66,7 +67,7 @@ class NumberedCanvas(canvas.Canvas):
 
         # Pied de page
         self.line(40, 42, 555, 42)
-        gen_text = f"Généré le {datetime.now().strftime('%d/%m/%Y %H:%M')} · Données 100% réelles vérifiées"
+        gen_text = f"Généré le {datetime.now(timezone.utc).strftime('%d/%m/%Y %H:%M')} UTC · Données 100% réelles vérifiées"
         self.drawString(40, 30, gen_text)
         page_str = f"Page {self._pageNumber} sur {total_pages}"
         self.drawRightString(555, 30, page_str)
@@ -80,25 +81,35 @@ def _generate_price_chart(data: Dict[str, Any]) -> io.BytesIO:
     ax.set_facecolor("#FAFAFC")
 
     products = data.get("products", [])
-    cat_prices: Dict[str, List[float]] = {}
-    for p in products:
-        c = p.get("category") or "Général"
-        pr = p.get("current_price")
-        if pr and pr > 0 and p.get("currency") == "MAD":
-            cat_prices.setdefault(c, []).append(pr)
+    target_currency = data.get("primary_currency")
+    if not target_currency:
+        curr_counts: Dict[str, int] = {}
+        for p in products:
+            curr = p.get("currency")
+            if curr:
+                curr_counts[curr] = curr_counts.get(curr, 0) + 1
+        target_currency = max(curr_counts, key=curr_counts.get) if curr_counts else None
 
-    if cat_prices:
+    cat_prices: Dict[str, List[float]] = {}
+    if target_currency:
+        for p in products:
+            c = p.get("category") or "Général"
+            pr = p.get("current_price")
+            if pr is not None and pr > 0 and p.get("currency") == target_currency:
+                cat_prices.setdefault(c, []).append(pr)
+
+    if cat_prices and target_currency:
         cats = list(cat_prices.keys())[:6]
         avgs = [sum(cat_prices[k]) / len(cat_prices[k]) for k in cats]
         bars = ax.barh(cats, avgs, color="#4F46E5", edgecolor="#3730A3", height=0.55)
-        ax.set_xlabel("Prix moyen observé (MAD)", fontsize=9, fontweight="bold", color="#1E293B")
-        ax.set_title("Distribution des prix moyens observés par catégorie (Devise MAD)", fontsize=10, fontweight="bold", color="#0F172A", pad=10)
+        ax.set_xlabel(f"Prix moyen observé ({target_currency})", fontsize=9, fontweight="bold", color="#1E293B")
+        ax.set_title(f"Distribution des prix moyens observés par catégorie (Devise {target_currency})", fontsize=10, fontweight="bold", color="#0F172A", pad=10)
         ax.grid(axis="x", linestyle="--", alpha=0.5, color="#CBD5E1")
         for bar in bars:
             width = bar.get_width()
-            ax.text(width + max(avgs) * 0.015, bar.get_y() + bar.get_height() / 2, f"{width:,.0f} MAD", va="center", ha="left", fontsize=8, color="#1E293B", fontweight="medium")
+            ax.text(width + max(avgs) * 0.015, bar.get_y() + bar.get_height() / 2, f"{width:,.2f} {target_currency}", va="center", ha="left", fontsize=8, color="#1E293B", fontweight="medium")
     else:
-        ax.text(0.5, 0.5, "Aucun relevé en MAD disponible pour le tracé graphique", horizontalalignment="center", verticalalignment="center", fontsize=9, color="#64748B")
+        ax.text(0.5, 0.5, "Aucun relevé tarifaire disponible pour le tracé graphique", horizontalalignment="center", verticalalignment="center", fontsize=9, color="#64748B")
         ax.set_axis_off()
 
     plt.tight_layout()
@@ -230,7 +241,7 @@ def build_pdf_report(data: Dict[str, Any]) -> bytes:
     story.append(
         HRFlowable(width="100%", thickness=6, color=c_indigo, spaceBefore=0, spaceAfter=20)
     )
-    story.append(Paragraph(data.get("title", "SMART E-COMMERCE INTELLIGENCE"), style_cover_title))
+    story.append(Paragraph(xml_escape(str(data.get("title", "SMART E-COMMERCE INTELLIGENCE"))), style_cover_title))
     story.append(Spacer(1, 8))
     story.append(
         Paragraph(
@@ -240,22 +251,27 @@ def build_pdf_report(data: Dict[str, Any]) -> bytes:
     )
     story.append(Spacer(1, 25))
 
+    gen_dt = data.get("generated_at") or datetime.now(timezone.utc)
     cover_meta_content = [
         [
             Paragraph("<b>Date de génération :</b>", style_cover_meta),
-            Paragraph(datetime.now().strftime("%d/%m/%Y à %H:%M:%S UTC"), style_cover_meta),
+            Paragraph(gen_dt.strftime("%d/%m/%Y à %H:%M:%S UTC"), style_cover_meta),
         ],
         [
             Paragraph("<b>Période analysée :</b>", style_cover_meta),
-            Paragraph(data.get("period_label", "Toutes les dates"), style_cover_meta),
+            Paragraph(xml_escape(str(data.get("period_label", "Toutes les dates"))), style_cover_meta),
+        ],
+        [
+            Paragraph("<b>Devise principale :</b>", style_cover_meta),
+            Paragraph(xml_escape(str(data.get("primary_currency") or "Non disponible")), style_cover_meta),
         ],
         [
             Paragraph("<b>Filtre Source :</b>", style_cover_meta),
-            Paragraph(data.get("source_filter", "all").capitalize(), style_cover_meta),
+            Paragraph(xml_escape(str(data.get("source_filter", "all")).capitalize()), style_cover_meta),
         ],
         [
             Paragraph("<b>Filtre Catégorie :</b>", style_cover_meta),
-            Paragraph(data.get("category_filter", "all").capitalize(), style_cover_meta),
+            Paragraph(xml_escape(str(data.get("category_filter", "all")).capitalize()), style_cover_meta),
         ],
         [
             Paragraph("<b>Base de données cible :</b>", style_cover_meta),
@@ -417,16 +433,19 @@ def build_pdf_report(data: Dict[str, Any]) -> bytes:
                 ]
             ]
             for p in products[:15]:
-                pr_str = f"{p['current_price']:,.2f} {p['currency']}" if p["current_price"] else "N/A"
+                pr_val = p.get("current_price")
+                pr_curr = p.get("currency") or ""
+                pr_str = f"{pr_val:,.2f} {pr_curr}".strip() if pr_val is not None else "Non disponible"
+                p_name = p["name"][:36] + ("..." if len(p["name"]) > 36 else "")
                 table_data.append(
                     [
-                        Paragraph(str(p["id"]), style_td_mono),
-                        Paragraph(p["name"][:36] + ("..." if len(p["name"]) > 36 else ""), style_td),
-                        Paragraph(p["category"][:18], style_td),
-                        Paragraph(p["brand"][:14], style_td),
-                        Paragraph(pr_str, style_td_mono),
-                        Paragraph(p["seller_name"][:16], style_td),
-                        Paragraph(p["availability"], style_td),
+                        Paragraph(xml_escape(str(p["id"])), style_td_mono),
+                        Paragraph(xml_escape(p_name), style_td),
+                        Paragraph(xml_escape(str(p["category"])[:18]), style_td),
+                        Paragraph(xml_escape(str(p["brand"])[:14]), style_td),
+                        Paragraph(xml_escape(pr_str), style_td_mono),
+                        Paragraph(xml_escape(str(p["seller_name"])[:16]), style_td),
+                        Paragraph(xml_escape(str(p["availability"])), style_td),
                     ]
                 )
 
@@ -532,13 +551,17 @@ def build_pdf_report(data: Dict[str, Any]) -> bytes:
                 ]
             ]
             for c in competitors:
-                avg_str = f"{c['avg_price']:,.2f} {c['currency']}" if c["avg_price"] else "N/A"
+                avg_str = (
+                    f"{c['avg_price']:,.2f} {c['currency']}"
+                    if c["avg_price"] is not None and c.get("currency")
+                    else "Non disponible"
+                )
                 comp_table.append(
                     [
-                        Paragraph(c["seller_name"], style_td),
-                        Paragraph(c["platform"], style_td),
+                        Paragraph(xml_escape(str(c["seller_name"])), style_td),
+                        Paragraph(xml_escape(str(c["platform"])), style_td),
                         Paragraph(str(c["products_tracked"]), style_td),
-                        Paragraph(avg_str, style_td_mono),
+                        Paragraph(xml_escape(avg_str), style_td_mono),
                     ]
                 )
             t_comp = Table(comp_table, colWidths=[160, 110, 100, 140])
@@ -597,12 +620,13 @@ def build_pdf_report(data: Dict[str, Any]) -> bytes:
             ]
             for r in reviews[:4]:
                 dt_str = r.collected_at.strftime("%d/%m/%Y") if r.collected_at else "N/A"
+                rev_txt = r.review_text[:120] + ("..." if len(r.review_text) > 120 else "")
                 sample_revs.append(
                     [
                         Paragraph(f"{r.rating} / 5", style_td_mono),
-                        Paragraph(r.author or "Anonyme", style_td),
-                        Paragraph(f"« {r.review_text[:120]} »" if len(r.review_text) > 120 else f"« {r.review_text} »", style_td),
-                        Paragraph(f"{r.source or 'Jumia'} · {dt_str}", style_td),
+                        Paragraph(xml_escape(r.author or "Non disponible"), style_td),
+                        Paragraph(xml_escape(f"« {rev_txt} »"), style_td),
+                        Paragraph(xml_escape(f"{r.source or 'Source inconnue'} · {dt_str}"), style_td),
                     ]
                 )
             t_rev = Table(sample_revs, colWidths=[45, 80, 260, 125])
@@ -726,8 +750,8 @@ def build_pdf_report(data: Dict[str, Any]) -> bytes:
                 job_rows.append(
                     [
                         Paragraph(str(j.id), style_td_mono),
-                        Paragraph(j.source, style_td),
-                        Paragraph(j.status, style_td),
+                        Paragraph(xml_escape(str(j.source)), style_td),
+                        Paragraph(xml_escape(str(j.status)), style_td),
                         Paragraph(str(j.products_collected), style_td),
                         Paragraph(st_date, style_td),
                     ]

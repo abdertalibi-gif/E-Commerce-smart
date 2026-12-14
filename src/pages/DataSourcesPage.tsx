@@ -12,6 +12,33 @@ import { ModalDialog } from '../components/ui/dialog';
 import { LiveStatusBanner } from '../components/common/LiveStatusBanner';
 import { ErrorStateView, LoadingSkeletonGrid } from '../components/common/StateViews';
 
+function formatAgeLabel(ageSeconds?: number | null): string {
+  if (ageSeconds == null) return 'Non disponible';
+  if (ageSeconds < 60) return `${ageSeconds}s`;
+  if (ageSeconds < 3600) return `${Math.floor(ageSeconds / 60)} min`;
+  if (ageSeconds < 86400) return `${Math.floor(ageSeconds / 3600)}h ${Math.floor((ageSeconds % 3600) / 60)}m`;
+  return `${Math.floor(ageSeconds / 86400)}j`;
+}
+
+function getMonitorBadgeClass(status?: string): string {
+  switch (status) {
+    case 'SUCCESS':
+    case 'ACTIVE':
+      return 'bg-[#10B981]/15 text-[#10B981] border-[#10B981]/30';
+    case 'RUNNING':
+      return 'bg-[#6366F1]/15 text-[#6366F1] border-[#6366F1]/30';
+    case 'PARTIAL_SUCCESS':
+    case 'RATE_LIMITED':
+      return 'bg-[#F59E0B]/15 text-[#F59E0B] border-[#F59E0B]/30';
+    case 'BLOCKED':
+    case 'ERROR':
+      return 'bg-[#EF4444]/15 text-[#EF4444] border-[#EF4444]/30';
+    case 'DISABLED':
+    default:
+      return 'bg-[var(--bg-muted)] text-[var(--text-muted)] border-[var(--border-subtle)]';
+  }
+}
+
 export function DataSourcesPage({
   lang,
   apiBaseUrl,
@@ -29,12 +56,13 @@ export function DataSourcesPage({
   const [triggerSuccess, setTriggerSuccess] = useState<string | null>(null);
 
   const liveQuery = useAsyncData(async () => {
-    const [sources, jobs, health] = await Promise.all([
+    const [sources, jobs, health, refreshStatus] = await Promise.all([
       intelligenceService.getLiveScrapingSources(apiBaseUrl),
       intelligenceService.getLiveScrapingJobs(apiBaseUrl),
       intelligenceService.checkBackendHealth(apiBaseUrl),
+      intelligenceService.getDashboardRefreshStatus(apiBaseUrl).catch(() => null),
     ]);
-    return { sources, jobs, health };
+    return { sources, jobs, health, refreshStatus };
   }, [apiBaseUrl]);
 
   const handleRunScraper = async (
@@ -86,8 +114,8 @@ export function DataSourcesPage({
     );
   }
 
-  const { sources, jobs, health } = liveQuery.data;
-  const latestJobTime = jobs[0]?.finishedAt ?? jobs[0]?.startedAt ?? null;
+  const { sources, jobs, health, refreshStatus } = liveQuery.data;
+  const latestJobTime = refreshStatus?.lastCollectionAt ?? jobs[0]?.finishedAt ?? jobs[0]?.startedAt ?? null;
   const databaseSourceLabel = getDatabaseSourceLabel(health.database);
 
   return (
@@ -96,6 +124,8 @@ export function DataSourcesPage({
         lang={lang}
         sourceLabel={`${databaseSourceLabel} · Scheduler ${health.scheduler_running ? 'actif' : 'inactif'}`}
         lastUpdatedAt={latestJobTime}
+        nextRunAt={refreshStatus?.nextScheduledRunAt ?? null}
+        refreshing={liveQuery.refreshing}
       />
 
       {/* Authenticated Scraper Trigger Control */}
@@ -138,14 +168,8 @@ export function DataSourcesPage({
       {/* Live Sources Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         {sources.map((src) => {
-          const statusColor =
-            src.connectionStatus === 'ready'
-              ? 'text-[#10B981]'
-              : src.connectionStatus === 'blocked_policy' ||
-                  src.connectionStatus === 'source_unavailable' ||
-                  src.connectionStatus === 'failed'
-                ? 'text-[#EF4444]'
-                : 'text-[#F59E0B]';
+          const badgeStatus = src.monitorStatus ?? src.connectionStatus;
+          const badgeClass = getMonitorBadgeClass(badgeStatus);
           const extBaseUrl = safeExternalUrl(src.baseUrl);
 
           return (
@@ -170,9 +194,16 @@ export function DataSourcesPage({
                       )}
                     </CardDescription>
                   </div>
-                  <span className={`font-mono text-[11px] font-semibold shrink-0 ${statusColor}`}>
-                    {src.connectionStatus}
-                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {src.stale && (
+                      <span className="px-1.5 py-0.5 rounded border text-[10px] font-mono font-semibold bg-[#F59E0B]/15 text-[#F59E0B] border-[#F59E0B]/30">
+                        STALE ({formatAgeLabel(src.dataAgeSeconds)})
+                      </span>
+                    )}
+                    <span className={`px-2 py-0.5 rounded border font-mono text-[11px] font-semibold ${badgeClass}`}>
+                      {badgeStatus}
+                    </span>
+                  </div>
                 </div>
               </CardHeader>
               <CardContent className="space-y-4">
@@ -181,22 +212,60 @@ export function DataSourcesPage({
                     <span className="text-[var(--text-muted)]">Mode : </span>
                     <span className="text-[var(--text-primary)]">{src.scraperMode}</span>
                   </div>
-                  <div>
-                    <span className="text-[var(--text-muted)]">Dernier statut : </span>
-                    <span className="font-mono text-[var(--text-primary)]">
-                      {src.lastJobStatus ?? 'aucun job'}
+                  <div className="flex flex-wrap justify-between gap-2">
+                    <span>
+                      <span className="text-[var(--text-muted)]">Fréquence : </span>
+                      <span className="font-mono text-[var(--text-primary)]">
+                        {src.enabled && src.intervalSeconds
+                          ? `${src.intervalSeconds}s (${Math.round(src.intervalSeconds / 60)} min)`
+                          : 'Désactivée / Bloquée'}
+                      </span>
+                    </span>
+                    <span>
+                      <span className="text-[var(--text-muted)]">Âge : </span>
+                      <span className="font-mono text-[var(--text-primary)]">
+                        {formatAgeLabel(src.dataAgeSeconds)}
+                      </span>
                     </span>
                   </div>
                   <div>
-                    <span className="text-[var(--text-muted)]">Dernière collecte : </span>
+                    <span className="text-[var(--text-muted)]">Dernière vérification : </span>
                     <span className="font-mono text-[var(--text-primary)]">
-                      {src.lastCollectedAt ? formatDateShort(src.lastCollectedAt, lang) : 'Aucune'}
+                      {(src.lastCheckedAt ?? src.lastCollectedAt)
+                        ? formatDateShort(src.lastCheckedAt ?? src.lastCollectedAt!, lang)
+                        : 'Aucune'}
                     </span>
                   </div>
                   <div>
-                    <span className="text-[var(--text-muted)]">Produits collectés : </span>
-                    <span className="font-mono tabular-nums text-[var(--text-primary)]">
-                      {src.productsScraped}
+                    <span className="text-[var(--text-muted)]">Prochain contrôle : </span>
+                    <span className="font-mono text-[var(--text-primary)]">
+                      {src.nextRunAt ? formatDateShort(src.nextRunAt, lang) : 'Non planifié'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 pt-1 border-t border-[var(--border-subtle)]/60">
+                    <span>
+                      <span className="text-[var(--text-muted)]">Collectés : </span>
+                      <span className="font-mono tabular-nums text-[var(--text-primary)]">
+                        {src.productsScraped}
+                      </span>
+                    </span>
+                    <span>
+                      <span className="text-[var(--text-muted)]">Modifiés : </span>
+                      <span className="font-mono tabular-nums text-[#6366F1]">
+                        {src.pricesChanged ?? 0}
+                      </span>
+                    </span>
+                    <span>
+                      <span className="text-[var(--text-muted)]">Inchangés : </span>
+                      <span className="font-mono tabular-nums text-[var(--text-secondary)]">
+                        {src.pricesUnchanged ?? 0}
+                      </span>
+                    </span>
+                    <span>
+                      <span className="text-[var(--text-muted)]">Erreurs : </span>
+                      <span className="font-mono tabular-nums text-[#EF4444]">
+                        {src.errorCount ?? 0}
+                      </span>
                     </span>
                   </div>
                 </div>
@@ -262,7 +331,8 @@ export function DataSourcesPage({
                     <th className="py-2.5 px-4 font-medium">ID</th>
                     <th className="py-2.5 px-4 font-medium">Source</th>
                     <th className="py-2.5 px-4 font-medium">Statut</th>
-                    <th className="py-2.5 px-4 font-medium text-right">Produits</th>
+                    <th className="py-2.5 px-4 font-medium text-right">Examinés / Changés</th>
+                    <th className="py-2.5 px-4 font-medium text-right">Durée</th>
                     <th className="py-2.5 px-4 font-medium">Démarré</th>
                     <th className="py-2.5 px-4 font-medium">Notes / Erreurs</th>
                   </tr>
@@ -272,9 +342,17 @@ export function DataSourcesPage({
                     <tr key={j.id}>
                       <td className="py-2.5 px-4 font-mono">#{j.id}</td>
                       <td className="py-2.5 px-4 font-medium">{j.source}</td>
-                      <td className="py-2.5 px-4 font-mono">{j.status}</td>
+                      <td className="py-2.5 px-4 font-mono">
+                        <span className={`px-1.5 py-0.5 rounded border text-[10px] ${getMonitorBadgeClass(j.monitorStatus)}`}>
+                          {j.monitorStatus ?? j.status}
+                        </span>
+                      </td>
                       <td className="py-2.5 px-4 text-right font-mono tabular-nums">
-                        {j.productsCollected}
+                        {j.productsExamined ?? j.productsCollected} /{' '}
+                        <span className="text-[#6366F1]">{j.priceChanges ?? 0}</span>
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[var(--text-muted)]">
+                        {j.durationSeconds != null ? `${j.durationSeconds.toFixed(1)}s` : '—'}
                       </td>
                       <td className="py-2.5 px-4 font-mono text-[var(--text-muted)]">
                         {formatDateShort(j.startedAt, lang)}

@@ -2,18 +2,21 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import math
 import re
 import socket
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 from urllib.robotparser import RobotFileParser
 
 import requests
 from bs4 import BeautifulSoup
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 logger = logging.getLogger("smart_ecommerce.scrapers")
 
@@ -51,10 +54,22 @@ class ScrapedProduct:
 @dataclass
 class ScrapeResult:
     source: str
-    status: str  # completed | source_unavailable | blocked_policy | failed
+    status: str  # completed | partial_success | rate_limited | source_unavailable | blocked_policy | failed
     products: List[ScrapedProduct] = field(default_factory=list)
     errors: List[str] = field(default_factory=list)
     pages_visited: int = 0
+    examined_count: int = 0
+    rejected_count: int = 0
+    rejection_reasons: List[str] = field(default_factory=list)
+    http_status: Optional[int] = None
+
+
+class RateLimitedError(PermissionError):
+    """Erreur spécifique levée lorsqu'une source retourne HTTP 429."""
+
+    def __init__(self, message: str, retry_after_sec: Optional[float] = None) -> None:
+        super().__init__(message)
+        self.retry_after_sec = retry_after_sec
 
 
 class BaseScraper(ABC):
@@ -71,15 +86,29 @@ class BaseScraper(ABC):
         self,
         timeout_sec: float = 12.0,
         min_delay_sec: float = 1.0,
-        user_agent: str = "SmartEcommerceIntelligenceBot/1.0 (+https://github.com/master-sdia-umi/smart-ecommerce; contact: master-sdia@umi.ac.ma)",
+        max_retries: int = 2,
+        user_agent: str = "SmartEcommerceIntelligenceBot/1.0 (+https://github.com/abdertalibi-gif/E-Commerce-smart; contact: master-sdia@umi.ac.ma)",
         allow_localhost_for_tests: bool = False,
     ) -> None:
         self.timeout_sec = timeout_sec
         self.min_delay_sec = min_delay_sec
+        self.max_retries = max(0, int(max_retries))
         self.user_agent = user_agent
         self.allow_localhost_for_tests = allow_localhost_for_tests
         self._last_request_ts: float = 0.0
+        self._last_robots_status: Optional[int] = None
+        self._last_http_status: Optional[int] = None
         self.session = requests.Session()
+        retry_cfg = Retry(
+            total=self.max_retries,
+            backoff_factor=1.0,
+            status_forcelist=[500, 502, 503, 504],
+            allowed_methods=["GET", "HEAD"],
+            raise_on_status=False,
+        )
+        adapter = HTTPAdapter(max_retries=retry_cfg)
+        self.session.mount("http://", adapter)
+        self.session.mount("https://", adapter)
         self.session.headers.update(
             {
                 "User-Agent": self.user_agent,
@@ -89,28 +118,45 @@ class BaseScraper(ABC):
 
     @staticmethod
     def parse_price(raw_text: str) -> Optional[float]:
-        """Parse des prix multi-formats réels ('2,149.00 Dhs', '129,00 MAD', '1 299,00 €', '£51.77')."""
+        """Parse des prix multi-formats réels ('2,149.00 Dhs', '129,00 MAD', '1.299,99 €', '1.299', '£51.77')."""
         if not raw_text:
             return None
-        cleaned = re.sub(r"[^\d.,]", "", raw_text.replace("\xa0", "").replace(" ", ""))
+        # Extraire uniquement le premier jeton tarifaire pour éviter de concaténer deux prix adjacents
+        m_token = re.search(r"\d[\d\s\xa0.,]*", raw_text)
+        if not m_token:
+            return None
+        cleaned = re.sub(r"[\s\xa0]", "", m_token.group(0)).strip(".,")
         if not cleaned:
             return None
+
         if "," in cleaned and "." in cleaned:
-            # Ex: 2,149.00 -> enlever séparateur milliers ',' ; ou 2.149,00 -> ',' décimal
+            # Ex: 2,149.00 -> ',' milliers, '.' décimal ; 1.299,99 -> '.' milliers, ',' décimal
             if cleaned.rfind(".") > cleaned.rfind(","):
                 cleaned = cleaned.replace(",", "")
             else:
                 cleaned = cleaned.replace(".", "").replace(",", ".")
         elif "," in cleaned:
             parts = cleaned.split(",")
-            # Si 2 chiffres après la virgule (ex: 129,00), c'est un séparateur décimal
             if len(parts[-1]) in (1, 2):
                 cleaned = "".join(parts[:-1]) + "." + parts[-1]
-            else:
+            elif all(len(p) == 3 for p in parts[1:]):
                 cleaned = "".join(parts)
+            else:
+                return None
+        elif "." in cleaned:
+            parts = cleaned.split(".")
+            # Ex: '1.299' ou '12.490' (séparateur de milliers européen sans décimales)
+            if len(parts) > 2 or (len(parts) == 2 and len(parts[1]) == 3 and len(parts[0]) <= 3):
+                if all(len(p) == 3 for p in parts[1:]):
+                    cleaned = "".join(parts)
+                else:
+                    return None
+
         try:
             val = float(cleaned)
-            return round(val, 2) if val > 0 else None
+            if not math.isfinite(val) or val <= 0:
+                return None
+            return round(val, 2)
         except ValueError:
             return None
 
@@ -126,13 +172,17 @@ class BaseScraper(ABC):
         if not self.allow_localhost_for_tests:
             if hostname in ("localhost", "127.0.0.1", "::1"):
                 raise ValueError("Accès aux adresses locales bloqué par sécurité.")
+            is_ip_literal = False
             try:
                 ip = ipaddress.ip_address(hostname)
+                is_ip_literal = True
+            except ValueError:
+                ip = None
+
+            if is_ip_literal and ip is not None:
                 if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
                     raise ValueError("Accès aux plages IP privées bloqué par sécurité.")
-            except ValueError as exc:
-                if "bloqué" in str(exc):
-                    raise
+            else:
                 try:
                     addr_infos = socket.getaddrinfo(hostname, None)
                     for info in addr_infos:
@@ -145,7 +195,7 @@ class BaseScraper(ABC):
                         ):
                             raise ValueError("Résolution DNS vers une adresse IP interne bloquée.")
                 except socket.gaierror:
-                    pass
+                    logger.warning("Résolution DNS impossible pour '%s'.", hostname)
 
         if self.allowed_domains and not any(
             hostname == d or hostname.endswith(f".{d}") for d in self.allowed_domains
@@ -155,22 +205,51 @@ class BaseScraper(ABC):
             )
         return url.strip()
 
+    def _safe_get(self, url: str, timeout: float, max_redirects: int = 3) -> requests.Response:
+        """Exécute GET sans redirection automatique pour valider chaque saut contre SSRF."""
+        current_url = self.validate_target_url(url)
+        for _ in range(max_redirects + 1):
+            resp = self.session.get(current_url, timeout=timeout, allow_redirects=False)
+            if resp.is_redirect or resp.status_code in (301, 302, 303, 307, 308):
+                location = resp.headers.get("Location")
+                if not location:
+                    return resp
+                next_hop = urljoin(current_url, location)
+                current_url = self.validate_target_url(next_hop)
+                continue
+            return resp
+        raise requests.TooManyRedirects(f"Trop de redirections HTTP sur {self.source_name}.")
+
     def is_allowed_by_robots(self, url: str) -> bool:
-        """Vérifie robots.txt avant toute requête automatisée."""
+        """Vérifie robots.txt avant toute requête automatisée et respecte Crawl-delay."""
         parsed = urlparse(url)
         robots_url = f"{parsed.scheme}://{parsed.netloc}/robots.txt"
         rp = RobotFileParser()
+        self._last_robots_status = None
         try:
-            resp = self.session.get(robots_url, timeout=min(self.timeout_sec, 5.0))
-            if resp.status_code == 403:
+            self.validate_target_url(robots_url)
+            resp = self._safe_get(robots_url, timeout=min(self.timeout_sec, 5.0))
+            self._last_robots_status = resp.status_code
+            if resp.status_code in (401, 403, 429) or resp.status_code >= 500:
                 return False
             if resp.status_code >= 400:
+                # 404 / 410 = absence de fichier robots.txt (autorisé selon RFC 9309)
                 return True
             rp.parse(resp.text.splitlines())
+            crawl_delay = rp.crawl_delay(self.user_agent)
+            if crawl_delay is not None and float(crawl_delay) > self.min_delay_sec:
+                self.min_delay_sec = float(crawl_delay)
             return rp.can_fetch(self.user_agent, url)
-        except requests.RequestException:
-            logger.warning("Impossible de lire robots.txt sur %s", robots_url)
+        except (ValueError, requests.RequestException):
+            logger.warning("Impossible de valider robots.txt sur %s", robots_url)
             return False
+
+    def _robots_denial_status(self) -> str:
+        if self._last_robots_status == 429:
+            return "rate_limited"
+        if self._last_robots_status is None or self._last_robots_status >= 500:
+            return "source_unavailable"
+        return "blocked_policy"
 
     def _respect_rate_limit(self) -> None:
         elapsed = time.monotonic() - self._last_request_ts
@@ -179,11 +258,19 @@ class BaseScraper(ABC):
         self._last_request_ts = time.monotonic()
 
     def fetch_html(self, url: str) -> str:
-        """Récupère le HTML via Requests avec timeout, gestion d'erreurs et rate-limiting."""
+        """Récupère le HTML via Requests avec timeout, validation SSRF, gestion d'erreurs et rate-limiting."""
         safe_url = self.validate_target_url(url)
         self._respect_rate_limit()
-        response = self.session.get(safe_url, timeout=self.timeout_sec)
-        if response.status_code in (401, 403, 429):
+        response = self._safe_get(safe_url, timeout=self.timeout_sec)
+        self._last_http_status = response.status_code
+        if response.status_code == 429:
+            retry_raw = response.headers.get("Retry-After")
+            retry_after = float(retry_raw) if retry_raw and retry_raw.isdigit() else None
+            raise RateLimitedError(
+                f"Limitation de fréquence HTTP 429 sur {self.source_name}.",
+                retry_after_sec=retry_after,
+            )
+        if response.status_code in (401, 403):
             raise PermissionError(
                 f"Accès bloqué par la source ({response.status_code}) sur {self.source_name}."
             )
@@ -261,16 +348,36 @@ class BaseScraper(ABC):
         """Valide et normalise un enregistrement produit collecté."""
         if not product.name.strip() or not product.model_ref.strip():
             return None
-        if product.price <= 0:
+        if not math.isfinite(product.price) or product.price <= 0:
             return None
         curr = product.currency.strip().upper()
         if not re.fullmatch(r"[A-Z]{3}", curr):
             return None
-        valid_reviews = [
-            r
-            for r in product.reviews
-            if 1 <= r.rating <= 5 and r.review_text.strip()
-        ]
+        if product.source_url is not None:
+            parsed = urlparse(product.source_url.strip())
+            if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                return None
+            product.source_url = product.source_url.strip()
+
+        allowed_avail = {"in_stock", "low_stock", "out_of_stock", "unverified"}
+        if product.availability not in allowed_avail:
+            product.availability = "unverified"
+
+        now_limit = datetime.now(timezone.utc) + timedelta(minutes=5)
+        valid_reviews = []
+        for r in product.reviews:
+            if not (1 <= r.rating <= 5 and r.review_text.strip()):
+                continue
+            r_dt = (
+                r.review_date.replace(tzinfo=timezone.utc)
+                if r.review_date.tzinfo is None
+                else r.review_date.astimezone(timezone.utc)
+            )
+            if r_dt > now_limit:
+                continue
+            r.review_date = r_dt
+            valid_reviews.append(r)
+
         product.name = " ".join(product.name.split())
         product.brand = " ".join(product.brand.split()) or "Non spécifiée"
         product.model_ref = product.model_ref.strip()

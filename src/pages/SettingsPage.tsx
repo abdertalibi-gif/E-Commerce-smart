@@ -31,6 +31,7 @@ export function SettingsPage({
 }: SettingsPageProps) {
   const [apiUrlDraft, setApiUrlDraft] = useState(normalizeBackendApiUrl(preferences.backendApiUrl));
   const [intervalDraft, setIntervalDraft] = useState(String(preferences.scrapingIntervalHours));
+  const [refreshSecDraft, setRefreshSecDraft] = useState(String(preferences.refreshIntervalSec ?? 30));
   const [savedNotice, setSavedNotice] = useState(false);
   const [healthStatus, setHealthStatus] = useState<{
     ok: boolean;
@@ -50,6 +51,7 @@ export function SettingsPage({
       ...preferences,
       backendApiUrl: normalized,
       scrapingIntervalHours: Math.max(1, Number(intervalDraft) || 12),
+      refreshIntervalSec: Math.max(10, Math.min(300, Number(refreshSecDraft) || 30)),
     });
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 2500);
@@ -184,6 +186,19 @@ export function SettingsPage({
                   value={apiUrlDraft}
                   onChange={(e) => setApiUrlDraft(e.target.value)}
                   placeholder="/api/v1"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-[var(--text-secondary)]">
+                  {lang === 'fr' ? 'Actualisation auto Dashboard (secondes)' : 'Dashboard auto-refresh (seconds)'}
+                </label>
+                <Input
+                  type="number"
+                  min={10}
+                  max={300}
+                  value={refreshSecDraft}
+                  onChange={(e) => setRefreshSecDraft(e.target.value)}
                 />
               </div>
 

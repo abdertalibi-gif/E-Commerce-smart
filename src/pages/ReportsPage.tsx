@@ -316,7 +316,7 @@ export function ReportsPage({
       ],
       data.products.map((p) => [
         p.sku, p.modelRef, p.name, p.brand, p.category, p.platform,
-        p.seller, p.currentPrice, p.currency ?? 'MAD', p.rating ?? '',
+        p.seller, p.currentPrice ?? '', p.currency ?? 'Non disponible', p.rating ?? '',
         p.reviewCount, p.source ?? '', p.sourceUrl ?? '',
         p.verificationStatus ?? '', p.collectedAt,
       ])
@@ -331,8 +331,8 @@ export function ReportsPage({
       filename,
       ['Vendeur', 'Plateforme', 'Produits', 'Prix Moyen', 'Devise', 'Indice Marché', 'Note Moyenne', 'Positionnement'],
       data.competitors.map((c) => [
-        c.sellerName, c.platform, c.productsTracked, c.avgPriceMad,
-        c.currency ?? 'MAD', c.priceIndexVsMarket, c.avgRating ?? '', c.positioning,
+        c.sellerName, c.platform, c.productsTracked, c.avgPriceMad ?? '',
+        c.currency ?? 'Non disponible', c.priceIndexVsMarket ?? '', c.avgRating ?? '', c.positioning,
       ])
     );
     setLastExportMsg(filename);
@@ -864,7 +864,9 @@ export function ReportsPage({
                         {p.platform}
                       </td>
                       <td className="py-2.5 px-4 text-right font-mono tabular-nums">
-                        {formatCurrency(p.currentPrice, currency, p.currency ?? 'MAD')}
+                        {p.currentPrice !== null
+                          ? formatCurrency(p.currentPrice, currency, p.currency ?? 'MAD')
+                          : '—'}
                       </td>
                     </tr>
                   ))}

@@ -2,8 +2,10 @@ from app.schemas.schemas import (
     ComparisonOfferOut,
     ComparisonResponse,
     CompetitorOut,
+    DashboardRefreshStatusOut,
     DataSourceStatusOut,
     HealthResponse,
+    LatestPriceOut,
     MarketTrendsOut,
     OverviewStatisticsOut,
     PaginatedResponse,
@@ -18,6 +20,8 @@ from app.schemas.schemas import (
     ReviewOut,
     ScrapingJobCreate,
     ScrapingJobOut,
+    ScrapingNextRunOut,
+    ScrapingSystemStatusOut,
     SellerOut,
 )
 
@@ -31,6 +35,7 @@ __all__ = [
     "ProductCreate",
     "PriceHistoryPointOut",
     "PriceHistoryResponse",
+    "LatestPriceOut",
     "ComparisonOfferOut",
     "ComparisonResponse",
     "CompetitorOut",
@@ -40,6 +45,9 @@ __all__ = [
     "ScrapingJobCreate",
     "ScrapingJobOut",
     "DataSourceStatusOut",
+    "ScrapingNextRunOut",
+    "ScrapingSystemStatusOut",
+    "DashboardRefreshStatusOut",
     "ReportFilterRequest",
     "ReportPreviewOut",
 ]

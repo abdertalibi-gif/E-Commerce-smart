@@ -69,8 +69,21 @@ export function ProductsPage({
     });
 
     return [...list].sort((a, b) => {
-      if (sortBy === 'price-asc') return a.currentPrice - b.currentPrice;
-      if (sortBy === 'price-desc') return b.currentPrice - a.currentPrice;
+      // Products without an observed price are always sorted last, and currencies are isolated.
+      if (sortBy === 'price-asc') {
+        if (a.currentPrice === null && b.currentPrice === null) return 0;
+        if (a.currentPrice === null) return 1;
+        if (b.currentPrice === null) return -1;
+        const currCmp = (a.currency ?? 'ZZZ').localeCompare(b.currency ?? 'ZZZ');
+        return currCmp !== 0 ? currCmp : a.currentPrice - b.currentPrice;
+      }
+      if (sortBy === 'price-desc') {
+        if (a.currentPrice === null && b.currentPrice === null) return 0;
+        if (a.currentPrice === null) return 1;
+        if (b.currentPrice === null) return -1;
+        const currCmp = (a.currency ?? 'ZZZ').localeCompare(b.currency ?? 'ZZZ');
+        return currCmp !== 0 ? currCmp : b.currentPrice - a.currentPrice;
+      }
       return (b.rating ?? -1) - (a.rating ?? -1);
     });
   }, [products, effectiveQuery, categoryFilter, platformFilter, sortBy]);
@@ -226,10 +239,10 @@ export function ProductsPage({
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
           {paginated.map((prod) => {
             const pct =
-              prod.previousPrice && prod.previousPrice > 0
+              prod.currentPrice !== null && prod.previousPrice && prod.previousPrice > 0
                 ? ((prod.currentPrice - prod.previousPrice) / prod.previousPrice) * 100
                 : null;
-            const sourceCurrency = prod.currency ?? 'MAD';
+            const sourceCurrency = prod.currency;
             const externalUrl = safeExternalUrl(prod.sourceUrl);
 
             return (
@@ -262,7 +275,11 @@ export function ProductsPage({
                     <div className="mt-3 flex items-baseline justify-between gap-2">
                       <div>
                         <span className="font-mono text-xl font-semibold text-[var(--text-primary)] tabular-nums">
-                          {formatCurrency(prod.currentPrice, currency, sourceCurrency)}
+                          {prod.currentPrice !== null
+                            ? formatCurrency(prod.currentPrice, currency, sourceCurrency)
+                            : lang === 'fr'
+                              ? 'Données indisponibles'
+                              : 'Data unavailable'}
                         </span>
                         {prod.previousPrice && pct !== null && (
                           <span className="ml-2 text-xs font-mono text-[#10B981] tabular-nums">
@@ -272,7 +289,7 @@ export function ProductsPage({
                       </div>
                       <div className="flex items-center gap-1 text-xs font-mono text-[var(--text-primary)] tabular-nums">
                         <Star className="h-3.5 w-3.5 text-[#F59E0B] fill-[#F59E0B]" />
-                        <span>{prod.rating !== null ? prod.rating.toFixed(1) : '—'}</span>
+                        <span>{prod.rating !== null ? prod.rating.toFixed(1) : 'Non disponible'}</span>
                         <span className="text-[var(--text-muted)]">({prod.reviewCount})</span>
                       </div>
                     </div>
@@ -345,7 +362,7 @@ export function ProductsPage({
             </thead>
             <tbody className="divide-y divide-[var(--border-subtle)]">
               {paginated.map((prod) => {
-                const sourceCurrency = prod.currency ?? 'MAD';
+                const sourceCurrency = prod.currency;
                 const externalUrl = safeExternalUrl(prod.sourceUrl);
                 return (
                   <tr key={prod.id} className="hover:bg-[var(--bg-muted)]/50 transition-colors">
@@ -391,15 +408,17 @@ export function ProductsPage({
                       </div>
                     </td>
                     <td className="py-3 px-4 text-right font-mono font-semibold tabular-nums whitespace-nowrap">
-                      {formatCurrency(prod.currentPrice, currency, sourceCurrency)}
+                      {prod.currentPrice !== null
+                        ? formatCurrency(prod.currentPrice, currency, sourceCurrency)
+                        : 'Non disponible'}
                     </td>
                     <td className="py-3 px-4 text-right font-mono text-xs text-[var(--text-muted)] tabular-nums whitespace-nowrap">
                       {prod.previousPrice
                         ? formatCurrency(prod.previousPrice, currency, sourceCurrency)
-                        : '—'}
+                        : 'Non disponible'}
                     </td>
                     <td className="py-3 px-4 text-right font-mono text-xs tabular-nums whitespace-nowrap">
-                      {prod.rating !== null ? prod.rating.toFixed(1) : '—'} ({prod.reviewCount})
+                      {prod.rating !== null ? prod.rating.toFixed(1) : 'Non disponible'} ({prod.reviewCount})
                     </td>
                     <td className="py-3 px-4 text-right font-mono text-xs text-[var(--text-muted)] whitespace-nowrap">
                       {formatDateShort(prod.collectedAt, lang)}

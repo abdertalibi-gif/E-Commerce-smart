@@ -65,10 +65,12 @@ export function generateComprehensivePdfReport(data: FullReportData): void {
   doc.text('Master SDIA — Faculté des Sciences de Meknès · Université Moulay Ismaïl', 14, 26);
 
   // Métadonnées d'export (droite)
+  const primaryCurr = data.summary?.primaryCurrency || 'Multi-devises';
+  const dbSourceLabel = data.summary?.sourceLabel || 'Base de données non vérifiée';
   doc.setFontSize(8);
   doc.text(`Généré le : ${dateFormatted}`, 196, 13, { align: 'right' });
-  doc.text('Source : Neon PostgreSQL (LIVE)', 196, 19, { align: 'right' });
-  doc.text('Devise de référence : MAD (Dhs)', 196, 25, { align: 'right' });
+  doc.text(`Source : ${dbSourceLabel}`, 196, 19, { align: 'right' });
+  doc.text(`Devise principale : ${primaryCurr}`, 196, 25, { align: 'right' });
 
   let currentY = 42;
 
@@ -83,19 +85,28 @@ export function generateComprehensivePdfReport(data: FullReportData): void {
   const totalComp = data.competitors.length;
   const totalReviews = data.reviews.length;
   const totalComparisons = data.comparisons.length;
-  const avgPrice = data.summary?.avgPriceMad ?? (
-    data.products.length > 0
-      ? data.products.reduce((acc, p) => acc + (p.currentPrice || 0), 0) / data.products.length
-      : 0
+  const pricedProducts = data.products.filter(
+    (p) =>
+      p.currentPrice !== null &&
+      (!data.summary?.primaryCurrency || p.currency === data.summary.primaryCurrency)
   );
+  const avgPrice =
+    data.summary?.avgPriceMad ??
+    (pricedProducts.length > 0
+      ? pricedProducts.reduce((acc, p) => acc + (p.currentPrice as number), 0) /
+        pricedProducts.length
+      : null);
 
   const kpis = [
     ['Références Produits', `${totalProds}`],
     ['Concurrents Suivis', `${totalComp}`],
     ['Avis Clients Réels', `${totalReviews}`],
     ['Paires Comparatives', `${totalComparisons}`],
-    ['Prix Moyen Observé', `${avgPrice.toFixed(2)} MAD`],
-    ['Statut Base de Données', 'Connectée (Neon PostgreSQL)'],
+    [
+      `Prix Moyen (${primaryCurr})`,
+      avgPrice !== null ? `${avgPrice.toFixed(2)} ${primaryCurr}` : 'Données indisponibles',
+    ],
+    ['Statut Base de Données', dbSourceLabel],
   ];
 
   autoTable(doc, {
@@ -138,9 +149,11 @@ export function generateComprehensivePdfReport(data: FullReportData): void {
     c.sellerName,
     c.platform,
     `${c.productsTracked}`,
-    `${c.avgPriceMad.toFixed(2)} MAD`,
-    `${c.priceIndexVsMarket}%`,
-    c.avgRating ? `${c.avgRating.toFixed(1)} / 5` : 'N/A',
+    c.avgPriceMad !== null
+      ? `${c.avgPriceMad.toFixed(2)} ${c.currency ?? ''}`.trim()
+      : 'Données indisponibles',
+    c.priceIndexVsMarket !== null ? `${c.priceIndexVsMarket}%` : 'Non disponible',
+    c.avgRating ? `${c.avgRating.toFixed(1)} / 5` : 'Non disponible',
     c.positioning,
   ]);
 
@@ -183,9 +196,15 @@ export function generateComprehensivePdfReport(data: FullReportData): void {
       comp.modelRef,
       comp.productName.length > 35 ? comp.productName.slice(0, 32) + '...' : comp.productName,
       comp.cheapestPlatform || 'N/A',
-      `${comp.minPrice.toFixed(2)} ${comp.currency}`,
-      `${comp.maxPrice.toFixed(2)} ${comp.currency}`,
-      `${comp.spreadAmount.toFixed(2)} ${comp.currency} (${comp.spreadPct.toFixed(1)}%)`,
+      comp.minPrice !== null
+        ? `${comp.minPrice.toFixed(2)} ${comp.currency ?? ''}`.trim()
+        : 'Données indisponibles',
+      comp.maxPrice !== null
+        ? `${comp.maxPrice.toFixed(2)} ${comp.currency ?? ''}`.trim()
+        : 'Données indisponibles',
+      comp.spreadAmount !== null && comp.spreadPct !== null
+        ? `${comp.spreadAmount.toFixed(2)} ${comp.currency ?? ''} (${comp.spreadPct.toFixed(1)}%)`.trim()
+        : 'Données indisponibles',
     ]);
 
     autoTable(doc, {
@@ -226,7 +245,9 @@ export function generateComprehensivePdfReport(data: FullReportData): void {
     p.category || 'N/A',
     p.platform || 'N/A',
     p.seller || 'N/A',
-    `${p.currentPrice.toFixed(2)} ${p.currency || 'MAD'}`,
+    p.currentPrice !== null
+      ? `${p.currentPrice.toFixed(2)} ${p.currency || 'Devise non précisée'}`
+      : 'Données indisponibles',
     p.verificationStatus === 'verified' ? 'Vérifié' : 'Non vérifié',
     p.collectedAt ? p.collectedAt.slice(0, 10) : 'N/A',
   ]);

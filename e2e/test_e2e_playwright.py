@@ -175,7 +175,7 @@ def live_e2e_servers(tmp_path_factory):
     backend_env = os.environ.copy()
     backend_env.update(
         {
-            "APP_ENV": "development",
+            "APP_ENV": "test",
             "DATABASE_URL": f"sqlite:///{db_path}",
             "SCRAPER_API_KEY": E2E_API_KEY,
             "SCHEDULER_ENABLED": "false",
@@ -227,7 +227,7 @@ def live_e2e_servers(tmp_path_factory):
     finally:
         for proc in (frontend_proc, backend_proc):
             if proc.poll() is None:
-                proc.send_signal(signal.SIGTERM)
+                proc.terminate()
                 try:
                     proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:
@@ -322,7 +322,7 @@ def test_full_end_to_end_user_journeys(live_e2e_servers, tmp_path):
         assert page_errors == []
 
         # 11. Affichage explicite d'erreur lorsque l'API est indisponible (aucun fallback DEMO)
-        backend_proc.send_signal(signal.SIGTERM)
+        backend_proc.terminate()
         backend_proc.wait(timeout=5)
         page.locator("aside nav button", has_text="Products").first.click()
         page.get_by_text("Erreur de chargement").wait_for(state="visible", timeout=12000)

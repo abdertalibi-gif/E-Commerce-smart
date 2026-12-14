@@ -82,14 +82,14 @@ export function PriceComparisonPage({
       c.modelRef,
       c.productName,
       c.category,
-      c.currency ?? 'MAD',
+      c.currency ?? 'Non disponible',
       ...dynamicPlatforms.map((p) => c.offers.find((o) => o.platform === p)?.price ?? ''),
-      c.spreadAmount,
-      `${c.spreadPct.toFixed(1)}%`,
+      c.spreadAmount ?? 'Non disponible',
+      c.spreadPct !== null ? `${c.spreadPct.toFixed(1)}%` : 'Non disponible',
       c.cheapestPlatform,
       c.comparable === false ? 'Non' : 'Oui',
       c.offers.map((o) => o.sourceUrl).filter(Boolean).join(' | '),
-      c.lastCollectedAt,
+      c.lastCollectedAt ?? '',
     ]);
     exportRowsToCsv('comparaison_prix_live.csv', headers, rows);
   };
@@ -192,22 +192,31 @@ export function PriceComparisonPage({
                   </div>
                   <div className="text-right font-mono text-xs tabular-nums">
                     <div className="text-[#10B981] font-semibold">
-                      {lang === 'fr' ? 'Moins cher :' : 'Cheapest:'} {activeEntry.cheapestPlatform} (
-                      {formatCurrency(
-                        activeEntry.minPrice,
-                        currency,
-                        activeEntry.currency ?? 'MAD'
-                      )}
-                      )
+                      {lang === 'fr' ? 'Moins cher :' : 'Cheapest:'} {activeEntry.cheapestPlatform}
+                      {activeEntry.minPrice !== null
+                        ? ` (${formatCurrency(
+                            activeEntry.minPrice,
+                            currency,
+                            activeEntry.currency
+                          )})`
+                        : ''}
                     </div>
                     <div className="text-[var(--text-muted)]">
                       {lang === 'fr' ? 'Écart max :' : 'Max spread:'}{' '}
-                      {formatCurrency(
-                        activeEntry.spreadAmount,
-                        currency,
-                        activeEntry.currency ?? 'MAD'
-                      )}{' '}
-                      (+{activeEntry.spreadPct.toFixed(1)}%)
+                      {activeEntry.spreadAmount !== null && activeEntry.spreadPct !== null ? (
+                        <>
+                          {formatCurrency(
+                            activeEntry.spreadAmount,
+                            currency,
+                            activeEntry.currency
+                          )}{' '}
+                          (+{activeEntry.spreadPct.toFixed(1)}%)
+                        </>
+                      ) : lang === 'fr' ? (
+                        'Données indisponibles (une seule offre)'
+                      ) : (
+                        'Data unavailable (single offer)'
+                      )}
                     </div>
                   </div>
                 </div>
@@ -268,7 +277,7 @@ export function PriceComparisonPage({
                   <tbody className="divide-y divide-[var(--border-subtle)]">
                     {filtered.map((row) => {
                       const isSelected = activeEntry?.id === row.id;
-                      const rowCurrency = row.currency ?? 'MAD';
+                      const rowCurrency = row.currency;
 
                       return (
                         <tr
@@ -283,7 +292,7 @@ export function PriceComparisonPage({
                               {row.productName}
                             </div>
                             <div className="text-xs text-[var(--text-muted)] font-mono mt-0.5">
-                              {row.modelRef} · {rowCurrency}
+                              {row.modelRef} · {rowCurrency ?? 'Non disponible'}
                             </div>
                           </td>
                           {dynamicPlatforms.map((plat) => {
@@ -322,12 +331,18 @@ export function PriceComparisonPage({
                             );
                           })}
                           <td className="py-3.5 px-4 text-right font-mono tabular-nums whitespace-nowrap">
-                            <div className="text-[var(--text-primary)] font-medium">
-                              {formatCurrency(row.spreadAmount, currency, rowCurrency)}
-                            </div>
-                            <div className="text-xs text-[#F59E0B]">
-                              +{row.spreadPct.toFixed(1)}%
-                            </div>
+                            {row.spreadAmount !== null && row.spreadPct !== null ? (
+                              <>
+                                <div className="text-[var(--text-primary)] font-medium">
+                                  {formatCurrency(row.spreadAmount, currency, rowCurrency)}
+                                </div>
+                                <div className="text-xs text-[#F59E0B]">
+                                  +{row.spreadPct.toFixed(1)}%
+                                </div>
+                              </>
+                            ) : (
+                              <span className="text-xs text-[var(--text-muted)]">Non disponible</span>
+                            )}
                           </td>
                           <td className="py-3.5 px-4 whitespace-nowrap">
                             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#10B981]">
@@ -345,7 +360,7 @@ export function PriceComparisonPage({
                                 : 'Verified · Mixed'}
                           </td>
                           <td className="py-3.5 px-4 text-right font-mono text-xs text-[var(--text-muted)] whitespace-nowrap">
-                            {formatDateShort(row.lastCollectedAt, lang)}
+                            {row.lastCollectedAt ? formatDateShort(row.lastCollectedAt, lang) : '—'}
                           </td>
                         </tr>
                       );

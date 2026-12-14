@@ -28,7 +28,9 @@ def require_scraper_auth(
         )
 
     provided = bearer.credentials if bearer else (x_api_key or "")
-    if not provided or not hmac.compare_digest(provided, configured_key):
+    if not provided or not hmac.compare_digest(
+        provided.encode("utf-8"), configured_key.encode("utf-8")
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentification requise ou clé API invalide pour lancer une collecte.",

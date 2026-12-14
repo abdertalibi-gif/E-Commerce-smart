@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -10,7 +11,12 @@ from sqlalchemy.orm import Session
 from app.models.price_history import PriceHistory
 from app.models.product import Product
 from app.models.seller import Seller
-from app.schemas import PriceHistoryPointOut, PriceHistoryResponse
+from app.schemas import LatestPriceOut, PriceHistoryPointOut, PriceHistoryResponse
+from app.services.monitoring_state import (
+    compute_staleness,
+    get_product_verification,
+    record_product_verification,
+)
 
 
 def get_or_create_seller(
@@ -45,7 +51,7 @@ def record_price_snapshot(
     Valide prix (> 0), devise ISO à 3 lettres et cohérence temporelle avant persistance.
     Retourne `(PriceHistory, created: bool)`.
     """
-    if price is None or float(price) <= 0:
+    if price is None or not math.isfinite(float(price)) or float(price) <= 0:
         raise ValueError("Le prix doit être strictement supérieur à 0.")
 
     curr = (currency or "").strip().upper()
@@ -77,6 +83,13 @@ def record_price_snapshot(
         and last_entry.currency == curr
         and last_entry.availability == availability
     ):
+        record_product_verification(
+            product_id=product_id,
+            seller_id=seller_id,
+            checked_at=ts_utc,
+            changed=False,
+            observed_at=last_entry.collected_at,
+        )
         return last_entry, False
 
     entry = PriceHistory(
@@ -92,6 +105,13 @@ def record_price_snapshot(
     )
     db.add(entry)
     db.flush()
+    record_product_verification(
+        product_id=product_id,
+        seller_id=seller_id,
+        checked_at=ts_utc,
+        changed=True,
+        observed_at=ts_utc,
+    )
     return entry, True
 
 
@@ -151,10 +171,139 @@ def get_price_history_for_product(
             )
         )
 
+    verif_meta = get_product_verification(product.id, seller_id=seller_id)
+    last_changed_dt = (
+        (
+            points[-1].collected_at.replace(tzinfo=timezone.utc)
+            if points[-1].collected_at.tzinfo is None
+            else points[-1].collected_at.astimezone(timezone.utc)
+        )
+        if points
+        else None
+    )
+    last_checked_raw = verif_meta.get("last_checked_at")
+    if last_checked_raw:
+        parsed_checked = datetime.fromisoformat(last_checked_raw)
+        last_checked_dt = (
+            parsed_checked.replace(tzinfo=timezone.utc)
+            if parsed_checked.tzinfo is None
+            else parsed_checked.astimezone(timezone.utc)
+        )
+    else:
+        last_checked_dt = last_changed_dt
+    if last_changed_dt and last_checked_dt and last_changed_dt > last_checked_dt:
+        last_checked_dt = last_changed_dt
+
+    is_stale, age_seconds = compute_staleness(last_checked_dt or last_changed_dt)
+    currencies = {pt.currency for pt in points}
+    single_currency = next(iter(currencies)) if len(currencies) == 1 else (points[-1].currency if points else None)
+
     return PriceHistoryResponse(
         product_id=product.id,
         product_name=product.name,
         model_ref=product.model_ref,
         total_points=len(points),
+        currency=single_currency,
+        last_checked_at=last_checked_dt,
+        last_changed_at=last_changed_dt,
+        is_stale=is_stale,
+        data_age_seconds=age_seconds,
+        insufficient_history=len(points) < 2,
         history=points,
+    )
+
+
+def get_latest_price_for_product(
+    db: Session, product_id: int, seller_id: Optional[int] = None
+) -> Optional[LatestPriceOut]:
+    product = db.get(Product, product_id)
+    if not product:
+        return None
+
+    stmt = (
+        select(PriceHistory, Seller)
+        .join(Seller, Seller.id == PriceHistory.seller_id)
+        .where(
+            PriceHistory.product_id == product_id,
+            PriceHistory.verification_status == "verified",
+            PriceHistory.price > 0,
+        )
+    )
+    if seller_id is not None:
+        stmt = stmt.where(PriceHistory.seller_id == seller_id)
+
+    rows = db.execute(
+        stmt.order_by(PriceHistory.collected_at.desc(), PriceHistory.id.desc())
+    ).all()
+
+    if not rows:
+        return LatestPriceOut(
+            product_id=product.id,
+            product_name=product.name,
+            model_ref=product.model_ref,
+            source=product.source or "manual",
+            source_url=product.source_url,
+            verification_status="unverified",
+            observations_count=0,
+        )
+
+    latest_pr, latest_seller = rows[0]
+    curr = latest_pr.currency.upper()
+    same_pair_rows = [
+        (pr, sel)
+        for pr, sel in rows
+        if sel.id == latest_seller.id and pr.currency.upper() == curr
+    ]
+    prev_pr = same_pair_rows[1][0] if len(same_pair_rows) > 1 else None
+    current_val = float(latest_pr.price)
+    prev_val = float(prev_pr.price) if prev_pr is not None else None
+    var_amount = round(current_val - prev_val, 2) if prev_val is not None else None
+    var_pct = (
+        round(((current_val - prev_val) / prev_val) * 100, 2)
+        if prev_val is not None and prev_val > 0
+        else None
+    )
+
+    verif_meta = get_product_verification(product.id, seller_id=latest_seller.id)
+    last_changed_dt = (
+        latest_pr.collected_at.replace(tzinfo=timezone.utc)
+        if latest_pr.collected_at.tzinfo is None
+        else latest_pr.collected_at.astimezone(timezone.utc)
+    )
+    last_checked_raw = verif_meta.get("last_checked_at")
+    if last_checked_raw:
+        parsed_checked = datetime.fromisoformat(last_checked_raw)
+        last_checked_dt = (
+            parsed_checked.replace(tzinfo=timezone.utc)
+            if parsed_checked.tzinfo is None
+            else parsed_checked.astimezone(timezone.utc)
+        )
+    else:
+        last_checked_dt = last_changed_dt
+    if last_changed_dt > last_checked_dt:
+        last_checked_dt = last_changed_dt
+    is_stale, age_seconds = compute_staleness(last_checked_dt or last_changed_dt)
+
+    return LatestPriceOut(
+        product_id=product.id,
+        product_name=product.name,
+        model_ref=product.model_ref,
+        seller_id=latest_seller.id,
+        seller_name=latest_seller.name,
+        platform=latest_seller.platform,
+        current_price=current_val,
+        previous_price=prev_val,
+        variation_amount=var_amount,
+        variation_pct=var_pct,
+        currency=curr,
+        availability=latest_pr.availability,
+        source=latest_pr.source or product.source or "manual",
+        source_url=latest_pr.source_url or product.source_url,
+        verification_status=latest_pr.verification_status or "verified",
+        price_observed_at=latest_pr.collected_at,
+        last_checked_at=last_checked_dt,
+        last_changed_at=last_changed_dt,
+        is_stale=is_stale,
+        data_age_seconds=age_seconds,
+        observations_count=len(same_pair_rows),
     )

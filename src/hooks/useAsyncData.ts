@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { LIVE_DATA_EVENT, ensureLiveSyncStarted } from '../services/liveSync';
 
 export interface AsyncState<T> {
   data: T | null;
   loading: boolean;
+  refreshing: boolean;
   error: string | null;
   reload: () => void;
 }
@@ -11,8 +12,10 @@ export interface AsyncState<T> {
 export function useAsyncData<T>(fetcher: () => Promise<T>, deps: unknown[] = []): AsyncState<T> {
   const [data, setData] = useState<T | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [trigger, setTrigger] = useState<number>(0);
+  const hasDataRef = useRef<boolean>(false);
 
   const reload = useCallback(() => {
     setError(null);
@@ -29,19 +32,27 @@ export function useAsyncData<T>(fetcher: () => Promise<T>, deps: unknown[] = [])
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
+    // Préserver les données/filtres existants lors des rafraîchissements automatiques
+    if (hasDataRef.current) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
     setError(null);
 
     fetcher()
       .then((res) => {
         if (!active) return;
+        hasDataRef.current = true;
         setData(res);
         setLoading(false);
+        setRefreshing(false);
       })
       .catch((err: unknown) => {
         if (!active) return;
         setError(err instanceof Error ? err.message : 'Erreur inattendue');
         setLoading(false);
+        setRefreshing(false);
       });
 
     return () => {
@@ -50,7 +61,7 @@ export function useAsyncData<T>(fetcher: () => Promise<T>, deps: unknown[] = [])
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, trigger]);
 
-  return { data, loading, error, reload };
+  return { data, loading, refreshing, error, reload };
 }
 
 export function usePersistedState<T>(key: string, initialValue: T) {

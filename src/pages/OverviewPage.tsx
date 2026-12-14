@@ -21,7 +21,7 @@ import {
   YAxis,
 } from 'recharts';
 import type { Currency, DateRangeOption, Language, PageId, PriceHistoryPoint } from '../types';
-import { formatCurrency } from '../lib/utils';
+import { formatCurrency, formatDateShort } from '../lib/utils';
 import { getUiCopy } from '../lib/i18n';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { useLiveRevision } from '../services/liveSync';
@@ -60,16 +60,17 @@ export function OverviewPage({
   const [chartWindow, setChartWindow] = useState<'3m' | '6m' | 'all'>('all');
   const [liveProductHistory, setLiveProductHistory] = useState<PriceHistoryPoint[] | null>(null);
 
-  const { data, loading, error, reload } = useAsyncData(async () => {
-    const [summary, products, comparisons, reviews, marketTrends, mlSentiment] = await Promise.all([
+  const { data, loading, refreshing, error, reload } = useAsyncData(async () => {
+    const [summary, products, comparisons, reviews, marketTrends, mlSentiment, refreshStatus] = await Promise.all([
       intelligenceService.getDashboardSummary(dateRange, apiBaseUrl),
       intelligenceService.getProducts(apiBaseUrl),
       intelligenceService.getComparisons(apiBaseUrl),
       intelligenceService.getReviews(apiBaseUrl),
-      intelligenceService.getMarketTrends(apiBaseUrl).catch(() => null),
+      intelligenceService.getMarketTrends(apiBaseUrl, dateRange).catch(() => null),
       intelligenceService.getMlSentimentOverview(apiBaseUrl).catch(() => null),
+      intelligenceService.getDashboardRefreshStatus(apiBaseUrl).catch(() => null),
     ]);
-    return { summary, products, comparisons, reviews, marketTrends, mlSentiment };
+    return { summary, products, comparisons, reviews, marketTrends, mlSentiment, refreshStatus };
   }, [dateRange, apiBaseUrl]);
 
   const selectableProducts = useMemo(() => {
@@ -124,7 +125,7 @@ export function OverviewPage({
     );
   }
 
-  const { summary, products, comparisons, reviews, marketTrends, mlSentiment } = data;
+  const { summary, products, comparisons, reviews, marketTrends, mlSentiment, refreshStatus } = data;
   const livePrimaryCurrency = summary.primaryCurrency ?? undefined;
 
   if (products.length === 0) {
@@ -161,8 +162,8 @@ export function OverviewPage({
     summary.currencyBreakdown && summary.currencyBreakdown.length > 0
       ? summary.currencyBreakdown.map((c) => `${c.products} ${c.currency}`).join(' · ')
       : lang === 'fr'
-        ? 'Base SQL vérifiée'
-        : 'Verified SQL DB';
+        ? 'Aucune devise observée'
+        : 'No currency observed';
 
   const trendSeriesKeys =
     marketTrends && marketTrends.series.length > 0
@@ -176,9 +177,70 @@ export function OverviewPage({
       <LiveStatusBanner
         lang={lang}
         sourceLabel={summary.sourceLabel}
-        lastUpdatedAt={summary.lastUpdatedAt}
+        lastUpdatedAt={refreshStatus?.lastCollectionAt ?? summary.lastUpdatedAt}
+        nextRunAt={refreshStatus?.nextScheduledRunAt ?? null}
+        refreshing={refreshing}
         onNavigate={onNavigate}
       />
+
+      {refreshStatus && (
+        <section
+          aria-label="État temps réel des collectes"
+          className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-3 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] p-3.5 text-xs"
+        >
+          <div>
+            <div className="text-[var(--text-muted)]">Sources actives</div>
+            <div className="font-mono text-sm font-semibold text-[#10B981] tabular-nums mt-0.5">
+              {refreshStatus.activeSourcesCount}
+            </div>
+          </div>
+          <div>
+            <div className="text-[var(--text-muted)]">Indisponibles / Bloquées</div>
+            <div className="font-mono text-sm font-semibold text-[#EF4444] tabular-nums mt-0.5">
+              {refreshStatus.unavailableSourcesCount + refreshStatus.blockedSourcesCount}
+            </div>
+          </div>
+          <div>
+            <div className="text-[var(--text-muted)]">Produits vérifiés</div>
+            <div className="font-mono text-sm font-semibold text-[var(--text-primary)] tabular-nums mt-0.5">
+              {refreshStatus.productsVerifiedCount}
+            </div>
+          </div>
+          <div>
+            <div className="text-[var(--text-muted)]">Prix modifiés (cycle)</div>
+            <div className="font-mono text-sm font-semibold text-[#6366F1] tabular-nums mt-0.5">
+              {refreshStatus.pricesChangedCount}
+            </div>
+          </div>
+          <div>
+            <div className="text-[var(--text-muted)]">Prix inchangés</div>
+            <div className="font-mono text-sm font-semibold text-[var(--text-secondary)] tabular-nums mt-0.5">
+              {refreshStatus.pricesUnchangedCount}
+            </div>
+          </div>
+          <div>
+            <div className="text-[var(--text-muted)]">Erreurs collecte</div>
+            <div className="font-mono text-sm font-semibold text-[#F59E0B] tabular-nums mt-0.5">
+              {refreshStatus.collectionErrorsCount}
+            </div>
+          </div>
+          <div>
+            <div className="text-[var(--text-muted)]">Dernier changement prix</div>
+            <div className="font-mono text-[11px] font-medium text-[var(--text-primary)] mt-1 truncate">
+              {refreshStatus.lastPriceChangeAt ? formatDateShort(refreshStatus.lastPriceChangeAt, lang) : 'Non disponible'}
+            </div>
+          </div>
+          <div>
+            <div className="text-[var(--text-muted)]">Observations STALE</div>
+            <div className="font-mono text-sm font-semibold text-[var(--text-primary)] tabular-nums mt-0.5">
+              {refreshStatus.staleObservationsCount}{' '}
+              <span className="text-[10px] text-[var(--text-muted)] font-normal">
+                (&gt;{refreshStatus.staleThresholdHours}h)
+              </span>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* 8 KPI Cards */}
       <section aria-label="Indicateurs clés LIVE" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -200,7 +262,7 @@ export function OverviewPage({
           value={
             summary.avgPriceMad !== null
               ? formatCurrency(summary.avgPriceMad, currency, livePrimaryCurrency)
-              : '—'
+              : 'Non disponible'
           }
           icon={Layers}
           deltaLabel={
@@ -223,13 +285,13 @@ export function OverviewPage({
           value={
             summary.minPriceMad !== null
               ? formatCurrency(summary.minPriceMad, currency, livePrimaryCurrency)
-              : '—'
+              : 'Non disponible'
           }
           icon={ArrowDownToLine}
           deltaLabel={
             livePrimaryCurrency
               ? `${lang === 'fr' ? 'Plancher vérifié' : 'Verified floor'} (${livePrimaryCurrency})`
-              : '—'
+              : 'Non disponible'
           }
           trend="neutral"
           trendIntent="neutral"
@@ -244,13 +306,13 @@ export function OverviewPage({
           value={
             summary.maxPriceMad !== null
               ? formatCurrency(summary.maxPriceMad, currency, livePrimaryCurrency)
-              : '—'
+              : 'Non disponible'
           }
           icon={ArrowUpToLine}
           deltaLabel={
             livePrimaryCurrency
               ? `${lang === 'fr' ? 'Plafond vérifié' : 'Verified ceiling'} (${livePrimaryCurrency})`
-              : '—'
+              : 'Non disponible'
           }
           trend="neutral"
           trendIntent="neutral"
@@ -262,7 +324,7 @@ export function OverviewPage({
         />
         <KpiCard
           title={lang === 'fr' ? 'Note client moyenne' : 'Average Customer Rating'}
-          value={summary.avgRating !== null ? `${summary.avgRating.toFixed(2)} / 5` : '—'}
+          value={summary.avgRating !== null ? `${summary.avgRating.toFixed(2)} / 5` : 'Non disponible'}
           icon={Star}
           deltaLabel={
             summary.avgRating !== null
@@ -360,7 +422,7 @@ export function OverviewPage({
               >
                 {selectableProducts.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.name} ({p.platform} · {p.currency ?? 'MAD'})
+                    {p.name} ({p.platform} · {p.currency ?? 'Devise non précisée'})
                   </option>
                 ))}
               </Select>
@@ -370,7 +432,7 @@ export function OverviewPage({
             <PriceEvolutionChart
               data={filteredHistory}
               currency={currency}
-              sourceCurrency={activeProduct?.currency ?? 'MAD'}
+              sourceCurrency={activeProduct?.currency}
             />
           </CardContent>
         </Card>
@@ -412,7 +474,11 @@ export function OverviewPage({
                     <span className="font-medium text-[var(--text-primary)]">{c.brand}:</span>
                     <span className="text-[#10B981] font-medium">{c.cheapestPlatform}</span>
                     <span className="font-mono tabular-nums text-[var(--text-muted)]">
-                      ({formatCurrency(c.minPrice, currency, c.currency ?? 'MAD')})
+                      (
+                      {c.minPrice !== null
+                        ? formatCurrency(c.minPrice, currency, c.currency)
+                        : 'Non disponible'}
+                      )
                     </span>
                   </div>
                 ))}

@@ -49,12 +49,12 @@ def run_eda_analysis(db: Session, generate_charts: bool = False, charts_dir: str
                 "seller_name": sellers[ph.seller_id].name if ph.seller_id in sellers else f"Seller #{ph.seller_id}",
                 "platform": sellers[ph.seller_id].platform if ph.seller_id in sellers else "Inconnue",
                 "price": float(ph.price),
-                "currency": (ph.currency or "MAD").upper().strip(),
+                "currency": ph.currency.upper().strip(),
                 "availability": ph.availability,
                 "collected_at": ph.collected_at,
             }
             for ph in prices
-            if ph.price is not None and float(ph.price) > 0
+            if ph.price is not None and float(ph.price) > 0 and ph.currency and ph.currency.strip()
         ]
     )
 

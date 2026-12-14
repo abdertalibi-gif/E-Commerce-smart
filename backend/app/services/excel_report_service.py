@@ -6,6 +6,19 @@ import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
+from app.core.urls import sanitize_public_url
+
+
+def _safe_excel_val(val: Any) -> Any:
+    """Protège contre l'injection de formules Excel (=, +, -, @, tabulation, CR)."""
+    if isinstance(val, str) and val and val[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return f"'{val}"
+    return val
+
+
+def _safe_row(row: List[Any]) -> List[Any]:
+    return [_safe_excel_val(item) for item in row]
+
 
 def _apply_header_style(ws, cols_count: int):
     """Applique un en-tête professionnel sobre (fond ardoise sombre, texte blanc gras)."""
@@ -94,7 +107,7 @@ def build_excel_report(data: Dict[str, Any]) -> bytes:
         ["Recommandations tarifaires", counts.get("recommendations_available", 0), "Suggestions", "Basées sur médiane de marché"],
     ]
     for row_idx, row in enumerate(res_rows, start=2):
-        ws_res.append(row)
+        ws_res.append(_safe_row(row))
         for col_idx in range(1, 5):
             cell = ws_res.cell(row=row_idx, column=col_idx)
             cell.font = font_bold if col_idx in (1, 2) else font_body
@@ -118,11 +131,11 @@ def build_excel_report(data: Dict[str, Any]) -> bytes:
     if products:
         for r_idx, p in enumerate(products, start=2):
             dt_str = p["collected_at"].strftime("%Y-%m-%d %H:%M:%S") if p["collected_at"] else "N/A"
-            ws_prod.append([
+            ws_prod.append(_safe_row([
                 p["id"], p["name"], p["brand"], p["model_ref"], p["category"],
-                p["current_price"], p["currency"], p["seller_name"], p["platform"],
-                p["availability"], p["source"], p["source_url"], dt_str
-            ])
+                p["current_price"], p["currency"] or "Non disponible", p["seller_name"], p["platform"],
+                p["availability"], p["source"], p["source_url"] or "Non disponible", dt_str
+            ]))
             for c_idx in range(1, len(prod_headers) + 1):
                 cell = ws_prod.cell(row=r_idx, column=c_idx)
                 cell.border = border_thin
@@ -152,11 +165,11 @@ def build_excel_report(data: Dict[str, Any]) -> bytes:
     if prices:
         for r_idx, pr in enumerate(prices, start=2):
             dt_str = pr.collected_at.strftime("%Y-%m-%d %H:%M:%S") if pr.collected_at else "N/A"
-            ws_price.append([
-                pr.id, pr.product_id, pr.seller_id, float(pr.price) if pr.price else None,
-                pr.currency.upper() if pr.currency else "MAD", pr.availability or "in_stock",
-                pr.source or "jumia", pr.verification_status or "verified", dt_str, pr.source_url or "N/A"
-            ])
+            ws_price.append(_safe_row([
+                pr.id, pr.product_id, pr.seller_id, float(pr.price) if pr.price is not None else None,
+                pr.currency.upper() if pr.currency else "Non disponible", pr.availability or "unverified",
+                pr.source or "Non disponible", pr.verification_status or "unverified", dt_str, sanitize_public_url(pr.source_url) or "Non disponible"
+            ]))
             for c_idx in range(1, len(price_headers) + 1):
                 cell = ws_price.cell(row=r_idx, column=c_idx)
                 cell.border = border_thin
@@ -165,8 +178,9 @@ def build_excel_report(data: Dict[str, Any]) -> bytes:
                     cell.fill = fill_zebra
                 if c_idx == 4 and pr.price is not None:
                     cell.number_format = '#,##0.00'
-                if c_idx == 10 and pr.source_url and pr.source_url.startswith("http"):
-                    cell.hyperlink = pr.source_url
+                safe_price_url = sanitize_public_url(pr.source_url)
+                if c_idx == 10 and safe_price_url:
+                    cell.hyperlink = safe_price_url
                     cell.font = font_link
     else:
         _write_empty_notice(ws_price, len(price_headers))
@@ -182,7 +196,7 @@ def build_excel_report(data: Dict[str, Any]) -> bytes:
     sellers = data.get("sellers", [])
     if sellers:
         for r_idx, s in enumerate(sellers, start=2):
-            ws_sel.append([s.id, s.name, s.platform, s.website_url])
+            ws_sel.append(_safe_row([s.id, s.name, s.platform, s.website_url]))
             for c_idx in range(1, len(sel_headers) + 1):
                 cell = ws_sel.cell(row=r_idx, column=c_idx)
                 cell.border = border_thin
@@ -211,10 +225,10 @@ def build_excel_report(data: Dict[str, Any]) -> bytes:
         for r_idx, rv in enumerate(reviews, start=2):
             dt_rev = rv.review_date.strftime("%Y-%m-%d") if rv.review_date else "N/A"
             dt_col = rv.collected_at.strftime("%Y-%m-%d %H:%M:%S") if rv.collected_at else "N/A"
-            ws_rev.append([
+            ws_rev.append(_safe_row([
                 rv.id, rv.product_id, rv.seller_id, rv.rating, rv.review_text,
-                rv.author or "Anonyme", rv.source or "Jumia", rv.verification_status, dt_rev, dt_col
-            ])
+                rv.author or "Non disponible", rv.source or "Non disponible", rv.verification_status or "unverified", dt_rev, dt_col
+            ]))
             for c_idx in range(1, len(rev_headers) + 1):
                 cell = ws_rev.cell(row=r_idx, column=c_idx)
                 cell.border = border_thin
@@ -235,8 +249,8 @@ def build_excel_report(data: Dict[str, Any]) -> bytes:
     sentiments = data.get("sentiments", [])
     if sentiments:
         for r_idx, st in enumerate(sentiments, start=2):
-            dt_str = st.analyzed_at.strftime("%Y-%m-%d %H:%M:%S") if st.analyzed_at else "N/A"
-            ws_sent.append([st.id, st.product_id, st.review_id, st.sentiment, st.confidence_score, dt_str])
+            dt_str = st.created_at.strftime("%Y-%m-%d %H:%M:%S") if st.created_at else "N/A"
+            ws_sent.append(_safe_row([st.id, st.product_id, st.review_id, st.sentiment, st.confidence, dt_str]))
             for c_idx in range(1, len(sent_headers) + 1):
                 cell = ws_sent.cell(row=r_idx, column=c_idx)
                 cell.border = border_thin
@@ -258,7 +272,7 @@ def build_excel_report(data: Dict[str, Any]) -> bytes:
     if clusters:
         for r_idx, cl in enumerate(clusters, start=2):
             dt_str = cl.created_at.strftime("%Y-%m-%d %H:%M:%S") if cl.created_at else "N/A"
-            ws_clust.append([cl.id, cl.product_id, cl.cluster_id, cl.cluster_label, cl.distance_to_center, dt_str])
+            ws_clust.append(_safe_row([cl.id, cl.product_id, cl.cluster_id, cl.cluster_label, cl.distance_to_center, dt_str]))
             for c_idx in range(1, len(clust_headers) + 1):
                 cell = ws_clust.cell(row=r_idx, column=c_idx)
                 cell.border = border_thin
@@ -283,10 +297,10 @@ def build_excel_report(data: Dict[str, Any]) -> bytes:
     if anomalies:
         for r_idx, an in enumerate(anomalies, start=2):
             dt_str = an.anomaly_date.strftime("%Y-%m-%d %H:%M:%S") if an.anomaly_date else "N/A"
-            ws_anom.append([
+            ws_anom.append(_safe_row([
                 an.id, an.product_id, an.observed_price, an.reference_price, an.absolute_gap,
                 an.pct_gap, an.anomaly_score, an.method, dt_str
-            ])
+            ]))
             for c_idx in range(1, len(anom_headers) + 1):
                 cell = ws_anom.cell(row=r_idx, column=c_idx)
                 cell.border = border_thin
@@ -310,10 +324,10 @@ def build_excel_report(data: Dict[str, Any]) -> bytes:
     forecasts = data.get("forecasts", [])
     if forecasts:
         for r_idx, fc in enumerate(forecasts, start=2):
-            ws_fc.append([
+            ws_fc.append(_safe_row([
                 fc.id, fc.product_id, fc.forecast_date, fc.predicted_price,
                 fc.lower_bound, fc.upper_bound, fc.mae, fc.rmse
-            ])
+            ]))
             for c_idx in range(1, len(fc_headers) + 1):
                 cell = ws_fc.cell(row=r_idx, column=c_idx)
                 cell.border = border_thin
@@ -340,10 +354,10 @@ def build_excel_report(data: Dict[str, Any]) -> bytes:
     if recommendations:
         for r_idx, rc in enumerate(recommendations, start=2):
             dt_str = rc.created_at.strftime("%Y-%m-%d %H:%M:%S") if rc.created_at else "N/A"
-            ws_rec.append([
+            ws_rec.append(_safe_row([
                 rc.id, rc.product_id, rc.current_price, rc.recommended_price,
                 rc.positioning, rc.confidence, rc.explanation, dt_str
-            ])
+            ]))
             for c_idx in range(1, len(rec_headers) + 1):
                 cell = ws_rec.cell(row=r_idx, column=c_idx)
                 cell.border = border_thin
@@ -371,9 +385,9 @@ def build_excel_report(data: Dict[str, Any]) -> bytes:
         for r_idx, j in enumerate(scraping_jobs, start=2):
             st_str = j.started_at.strftime("%Y-%m-%d %H:%M:%S") if j.started_at else "N/A"
             fn_str = j.finished_at.strftime("%Y-%m-%d %H:%M:%S") if j.finished_at else "En cours"
-            ws_src.append([
+            ws_src.append(_safe_row([
                 j.id, j.source, j.status, j.products_collected, st_str, fn_str, j.errors or "Aucune erreur"
-            ])
+            ]))
             for c_idx in range(1, len(src_headers) + 1):
                 cell = ws_src.cell(row=r_idx, column=c_idx)
                 cell.border = border_thin

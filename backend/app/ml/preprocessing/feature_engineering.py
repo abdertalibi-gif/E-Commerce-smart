@@ -20,7 +20,12 @@ def build_product_feature_matrix(
     - N'invente jamais un prix factice (exclut les produits sans relevé de prix valide).
     """
     products = db.query(Product).all()
-    prices = db.query(PriceHistory).filter(PriceHistory.verification_status == "verified").all()
+    prices = (
+        db.query(PriceHistory)
+        .filter(PriceHistory.verification_status == "verified")
+        .order_by(PriceHistory.collected_at.asc(), PriceHistory.id.asc())
+        .all()
+    )
     reviews = db.query(Review).filter(Review.verification_status == "verified").all()
 
     if not products or not prices:
@@ -30,11 +35,18 @@ def build_product_feature_matrix(
             "total_prices": len(prices),
         }
 
-    # Détermine la devise majoritaire si aucune devise explicite n'est fournie
+    # Détermine la devise majoritaire sans jamais inventer 'MAD' par défaut
     curr_counts: Dict[str, int] = {}
     for ph in prices:
-        c = (ph.currency or "MAD").upper().strip()
-        curr_counts[c] = curr_counts.get(c, 0) + 1
+        c = (ph.currency or "").upper().strip()
+        if c:
+            curr_counts[c] = curr_counts.get(c, 0) + 1
+    if not curr_counts:
+        return pd.DataFrame(), {
+            "reason": "missing_currencies",
+            "total_products": len(products),
+            "total_prices": len(prices),
+        }
     dominant_currency = target_currency.upper().strip() if target_currency else max(curr_counts, key=curr_counts.get)
 
     rows: List[Dict[str, object]] = []
@@ -45,7 +57,7 @@ def build_product_feature_matrix(
         valid_prices = [
             float(ph.price)
             for ph in prices
-            if ph.product_id == p.id and (ph.currency or "MAD").upper().strip() == dominant_currency and float(ph.price) > 0
+            if ph.product_id == p.id and (ph.currency or "").upper().strip() == dominant_currency and float(ph.price) > 0
         ]
         if not valid_prices:
             excluded_no_price += 1
@@ -64,7 +76,7 @@ def build_product_feature_matrix(
             1
             for ph in prices
             if ph.product_id == p.id
-            and (ph.currency or "MAD").upper().strip() == dominant_currency
+            and (ph.currency or "").upper().strip() == dominant_currency
             and ph.availability == "in_stock"
         )
         availability_ratio = float(in_stock_count / len(valid_prices))
@@ -115,6 +127,7 @@ def build_product_feature_matrix(
         "usable_products": len(df),
         "excluded_no_price": excluded_no_price,
         "products_without_reviews": excluded_missing_rating,
+        "has_any_rating": has_any_rating,
         "rating_median_imputation": median_rating,
     }
     return df, metadata

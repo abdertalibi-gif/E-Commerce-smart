@@ -16,6 +16,7 @@ import type {
 } from './types';
 import { PAGE_META } from './lib/i18n';
 import { normalizeBackendApiUrl } from './services/apiClient';
+import { setLivePollIntervalSeconds } from './services/liveSync';
 import { usePersistedState } from './hooks/useAsyncData';
 import { Sidebar } from './components/layout/Sidebar';
 import { Header } from './components/layout/Header';
@@ -29,6 +30,7 @@ import { SentimentAnalysisPage } from './pages/SentimentAnalysisPage';
 import { AiInsightsPage } from './pages/AiInsightsPage';
 import { PriceMonitoringPage } from './pages/PriceMonitoringPage';
 import { DataSourcesPage } from './pages/DataSourcesPage';
+import { DataQualityPage } from './pages/DataQualityPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SettingsPage } from './pages/SettingsPage';
 
@@ -49,9 +51,14 @@ export default function App() {
     backendApiUrl: '/api/v1',
     defaultCurrency: 'MAD',
     scrapingIntervalHours: 12,
+    refreshIntervalSec: 30,
     emailAlertsEnabled: false,
     autoCsvBom: true,
   });
+
+  useEffect(() => {
+    setLivePollIntervalSeconds(preferences.refreshIntervalSec ?? 30);
+  }, [preferences.refreshIntervalSec]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -158,6 +165,13 @@ export default function App() {
       case 'sources':
         return (
           <DataSourcesPage
+            lang={lang}
+            apiBaseUrl={apiBaseUrl}
+          />
+        );
+      case 'quality':
+        return (
+          <DataQualityPage
             lang={lang}
             apiBaseUrl={apiBaseUrl}
           />

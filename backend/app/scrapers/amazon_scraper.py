@@ -41,23 +41,26 @@ class AmazonScraper(BaseScraper):
             if not title_el or not price_el:
                 continue
 
-            raw_price = re.sub(r"[^\d.,]", "", price_el.get_text(strip=True)).replace(",", ".")
-            try:
-                price = float(raw_price)
-            except ValueError:
+            link_el = card.select_one("a[href]")
+            raw_href = str(link_el.get("href")).strip() if link_el and link_el.get("href") else ""
+            product_url = f"{website_url.rstrip('/')}/{raw_href.lstrip('/')}" if raw_href and not raw_href.startswith("http") else (raw_href or None)
+
+            price = self.parse_price(price_el.get_text(strip=True))
+            if price is None:
                 continue
 
             candidate = ScrapedProduct(
                 name=title_el.get_text(" ", strip=True),
-                brand=(brand_el.get_text(strip=True) if brand_el else "Amazon Brand"),
+                brand=(brand_el.get_text(strip=True) if brand_el else "Non spécifiée"),
                 model_ref=f"ASIN-{asin}",
-                category="Catalogue Amazon",
+                category="Non spécifiée",
                 price=price,
                 currency="EUR",
                 seller_name="Amazon EU Sarl",
                 platform="Amazon",
                 website_url=website_url,
-                availability="in_stock",
+                source_url=product_url,
+                availability="unverified",
                 image_url=str(img_el.get("src")) if img_el and img_el.get("src") else None,
             )
             validated = self.validate_product(candidate)
@@ -85,11 +88,14 @@ class AmazonScraper(BaseScraper):
                 pages_visited=0,
             )
 
-        # Point d'extension pour l'API officielle Amazon PA-API lorsqu'elle est configurée
+        msg = (
+            "Clés PA-API détectées mais le client signé PA-API 5.0 n'est pas encore implémenté : "
+            "aucune collecte simulée autorisée."
+        )
         return ScrapeResult(
             source=self.source_name,
-            status="completed",
+            status="blocked_policy",
             products=[],
-            errors=[],
+            errors=[msg],
             pages_visited=0,
         )

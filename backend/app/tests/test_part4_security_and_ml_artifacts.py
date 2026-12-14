@@ -28,12 +28,21 @@ from app.scrapers.jumia_scraper import JumiaScraper
 
 
 def test_production_wildcard_cors_rejected():
+    production_db = "postgresql+psycopg2://user:password@localhost:5432/smart_ecommerce"
+    production_key = "a-strong-production-scraper-key"
     with pytest.raises(ValueError, match="Wildcard CORS"):
-        Settings(app_env="production", cors_origins="*")
+        Settings(
+            app_env="production",
+            cors_origins="*",
+            database_url=production_db,
+            scraper_api_key=production_key,
+        )
 
     valid = Settings(
         app_env="production",
         cors_origins="https://smart-ecommerce.example.com",
+        database_url=production_db,
+        scraper_api_key=production_key,
     )
     assert valid.cors_origins_list == ["https://smart-ecommerce.example.com"]
 

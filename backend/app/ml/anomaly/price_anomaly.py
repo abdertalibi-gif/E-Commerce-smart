@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 from typing import Any, Dict, List
 import numpy as np
@@ -82,11 +83,12 @@ def detect_price_anomalies(db: Session, contamination: float = 0.1) -> Dict[str,
 
     if not prices or not products:
         msg = "Aucun historique de prix disponible pour la détection d'anomalies."
+        db.query(PriceAnomalyRecord).delete()
         db.add(ModelTrainingRun(model_type="anomaly", status="insufficient_data", error_message=msg))
         db.commit()
         return {"status": "insufficient_data", "message": msg}
 
-    # Grouper par (product_id, currency)
+    # Grouper par (product_id, currency) sans jamais inventer 'MAD'
     by_product: Dict[tuple[int, str], List[Dict[str, Any]]] = {}
     by_category: Dict[tuple[str, str], List[Dict[str, Any]]] = {}
 
@@ -94,7 +96,9 @@ def detect_price_anomalies(db: Session, contamination: float = 0.1) -> Dict[str,
         p = products.get(ph.product_id)
         if not p or ph.price is None or float(ph.price) <= 0:
             continue
-        curr = (ph.currency or "MAD").upper().strip()
+        curr = (ph.currency or "").upper().strip()
+        if not curr:
+            continue
         row = {
             "price_id": ph.id,
             "product_id": ph.product_id,
@@ -139,7 +143,20 @@ def detect_price_anomalies(db: Session, contamination: float = 0.1) -> Dict[str,
             "Données insuffisantes : aucun produit ni aucune catégorie homogène n'atteint "
             f"le seuil de {MIN_SERIES_POINTS} observations comparables dans une même devise."
         )
-        db.add(ModelTrainingRun(model_type="anomaly", status="insufficient_data", error_message=msg))
+        db.query(PriceAnomalyRecord).delete()
+        db.add(
+            ModelTrainingRun(
+                model_type="anomaly",
+                status="insufficient_data",
+                metrics_json=json.dumps({
+                    "model_name": "IsolationForest + IQR",
+                    "model_version": "1.1.0",
+                    "n_observations": 0,
+                    "validation_status": "insufficient_data",
+                }),
+                error_message=msg,
+            )
+        )
         db.commit()
         return {"status": "insufficient_data", "message": msg, "observations_analyzed": 0}
 
@@ -159,11 +176,22 @@ def detect_price_anomalies(db: Session, contamination: float = 0.1) -> Dict[str,
         )
 
     summary = summarize_anomalies(all_detected, total_checked=len(analyzed_price_ids))
-    summary["parameters"] = {
-        "contamination": contamination,
-        "iqr_multiplier": 1.5,
-        "min_group_observations": MIN_SERIES_POINTS,
-    }
+    summary.update(
+        {
+            "model_name": "IsolationForest + IQR",
+            "model_version": "1.1.0",
+            "dataset_source": "prices (verification_status='verified', grouped by product/category + currency)",
+            "n_observations": len(analyzed_price_ids),
+            "features": ["price"],
+            "validation_status": "validated" if len(analyzed_price_ids) >= 15 else "pilot_unvalidated",
+            "trained_at": datetime.now(timezone.utc).isoformat(),
+            "parameters": {
+                "contamination": contamination,
+                "iqr_multiplier": 1.5,
+                "min_group_observations": MIN_SERIES_POINTS,
+            },
+        }
+    )
 
     db.add(
         ModelTrainingRun(

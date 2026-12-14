@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import os
 from typing import Any, Dict, Optional
@@ -44,11 +45,19 @@ def train_product_clustering(
             f"Données insuffisantes pour le clustering K-Means : {len(df)} produits exploitables "
             f"(minimum requis : {MIN_PRODUCTS_FOR_CLUSTERING} dans une même devise)."
         )
+        db.query(ProductClusteringResult).delete()
         db.add(
             ModelTrainingRun(
                 model_type="clustering",
                 status="insufficient_data",
-                metrics_json=json.dumps({"usable_products": len(df), "metadata": meta}),
+                metrics_json=json.dumps({
+                    "model_name": "KMeans + StandardScaler",
+                    "model_version": "1.1.0",
+                    "n_observations": len(df),
+                    "validation_status": "insufficient_data",
+                    "usable_products": len(df),
+                    "metadata": meta,
+                }),
                 error_message=msg,
             )
         )
@@ -58,21 +67,29 @@ def train_product_clustering(
     feature_cols = [
         "avg_price",
         "price_spread",
-        "avg_rating_imputed",
         "review_count",
         "availability_ratio",
     ]
+    if meta.get("has_any_rating"):
+        feature_cols.insert(2, "avg_rating_imputed")
     X = df[feature_cols].to_numpy(dtype=float)
 
     # Vérifier qu'il existe au moins 3 vecteurs distincts pour éviter un K-Means dégénéré
     distinct_rows = len(np.unique(X, axis=0))
     if distinct_rows < 3:
         msg = "Variance nulle ou profils identiques insuffisants pour une segmentation K-Means."
+        db.query(ProductClusteringResult).delete()
         db.add(
             ModelTrainingRun(
                 model_type="clustering",
                 status="insufficient_data",
-                metrics_json=json.dumps({"distinct_profiles": distinct_rows}),
+                metrics_json=json.dumps({
+                    "model_name": "KMeans + StandardScaler",
+                    "model_version": "1.1.0",
+                    "n_observations": len(df),
+                    "validation_status": "insufficient_data",
+                    "distinct_profiles": distinct_rows,
+                }),
                 error_message=msg,
             )
         )
@@ -89,6 +106,29 @@ def train_product_clustering(
         X_scaled, k_min=k_min, k_max=k_max
     )
 
+    if best_score <= 0.0:
+        msg = (
+            f"Séparation des clusters non valide (silhouette_score={best_score:.4f} <= 0). "
+            "Segmentation refusée."
+        )
+        db.query(ProductClusteringResult).delete()
+        db.add(
+            ModelTrainingRun(
+                model_type="clustering",
+                status="insufficient_data",
+                metrics_json=json.dumps({
+                    "model_name": "KMeans + StandardScaler",
+                    "model_version": "1.1.0",
+                    "n_observations": len(df),
+                    "validation_status": "unvalidated",
+                    "silhouette_score": best_score,
+                }),
+                error_message=msg,
+            )
+        )
+        db.commit()
+        return {"status": "insufficient_data", "message": msg, "silhouette_score": best_score}
+
     # Interprétation des clusters à partir des centroïdes réels (échelle d'origine)
     centers_orig = scaler.inverse_transform(kmeans.cluster_centers_)
     global_mean_price = float(df["avg_price"].mean())
@@ -97,11 +137,14 @@ def train_product_clustering(
     cluster_interpretations: Dict[str, Any] = {}
     price_order = np.argsort([c[0] for c in centers_orig])
 
+    rating_col_idx = feature_cols.index("avg_rating_imputed") if "avg_rating_imputed" in feature_cols else None
+    reviews_col_idx = feature_cols.index("review_count")
+
     for rank, cid in enumerate(price_order):
         c_price = float(centers_orig[cid][0])
         c_spread = float(centers_orig[cid][1])
-        c_rating = float(centers_orig[cid][2])
-        c_reviews = float(centers_orig[cid][3])
+        c_rating = float(centers_orig[cid][rating_col_idx]) if rating_col_idx is not None else None
+        c_reviews = float(centers_orig[cid][reviews_col_idx])
 
         if best_k == 2:
             tier = "Gamme Économique / Standard" if rank == 0 else "Gamme Supérieure / Premium"
@@ -119,7 +162,7 @@ def train_product_clustering(
             "cluster_id": int(cid),
             "mean_price": round(c_price, 2),
             "mean_spread": round(c_spread, 2),
-            "mean_rating": round(c_rating, 2),
+            "mean_rating": round(c_rating, 2) if c_rating is not None else None,
             "mean_reviews": round(c_reviews, 1),
             "relative_to_market_pct": round(((c_price - global_mean_price) / max(1e-9, global_mean_price)) * 100.0, 1),
         }
@@ -145,10 +188,19 @@ def train_product_clustering(
     joblib.dump(kmeans, m_path)
     joblib.dump(scaler, s_path)
 
+    validation_status = "validated" if best_score >= 0.25 and len(df) >= 12 else "pilot_unvalidated"
     metrics = {
+        "model_name": "KMeans + StandardScaler",
+        "model_version": "1.1.0",
+        "dataset_source": f"products + prices (currency={meta['currency']}, verification_status='verified')",
+        "n_observations": len(df),
+        "features": feature_cols,
+        "features_used": feature_cols,
+        "artifact_path": m_path,
+        "validation_status": validation_status,
+        "trained_at": datetime.now(timezone.utc).isoformat(),
         "currency": meta["currency"],
         "usable_products": len(df),
-        "features_used": feature_cols,
         "selection_method": "silhouette_score_search" if n_clusters is None else "fixed_k",
         "n_clusters": int(best_k),
         "silhouette_score": best_score,
@@ -157,6 +209,9 @@ def train_product_clustering(
         "cluster_interpretations": cluster_interpretations,
         "data_metadata": meta,
     }
+
+    with open(f"{m_path}.meta.json", "w", encoding="utf-8") as mf:
+        json.dump(metrics, mf, ensure_ascii=False, indent=2)
 
     db.add(
         ModelTrainingRun(

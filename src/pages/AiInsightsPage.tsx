@@ -426,7 +426,7 @@ export function AiInsightsPage({
                   <tbody className="divide-y divide-[var(--border-subtle)]">
                     {anomalies.anomalies.slice(0, 8).map((a) => {
                       const prodCurrency =
-                        products.find((p) => Number(p.id) === a.product_id)?.currency ?? 'MAD';
+                        products.find((p) => Number(p.id) === a.product_id)?.currency;
                       return (
                         <tr key={a.id}>
                           <td className="py-2 pr-3 font-medium text-[var(--text-primary)] truncate max-w-[170px]">
@@ -529,6 +529,11 @@ export function AiInsightsPage({
                         </div>
                       </div>
                     </div>
+                    {forecastData.limitation_note && (
+                      <div className="rounded-lg bg-[#F59E0B]/10 border border-[#F59E0B]/30 px-3 py-2 text-xs text-[#F59E0B]">
+                        {forecastData.limitation_note}
+                      </div>
+                    )}
                     <div className="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)]">
                       {(forecastData.forecasts ?? []).map((fc) => (
                         <div key={fc.date} className="px-3 py-2 flex items-center justify-between">

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ExternalLink, Star } from 'lucide-react';
-import type { Currency, Language, PriceHistoryPoint, Product } from '../../types';
+import type { Currency, Language, LatestPriceInfo, PriceHistoryPoint, Product } from '../../types';
 import { formatCurrency, formatDateShort, formatPercent, safeExternalUrl } from '../../lib/utils';
 import { intelligenceService } from '../../services/intelligenceService';
 import { ModalDialog } from '../ui/dialog';
@@ -23,6 +23,7 @@ export function ProductDetailModal({
   apiBaseUrl,
 }: ProductDetailModalProps) {
   const [liveHistory, setLiveHistory] = useState<PriceHistoryPoint[] | null>(null);
+  const [latestInfo, setLatestInfo] = useState<LatestPriceInfo | null>(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
 
@@ -30,15 +31,21 @@ export function ProductDetailModal({
     let cancelled = false;
     if (!product) {
       setLiveHistory(null);
+      setLatestInfo(null);
       setHistoryError(null);
       return;
     }
     setLoadingHistory(true);
     setHistoryError(null);
-    intelligenceService
-      .getProductPriceHistory(product.id, apiBaseUrl)
-      .then((pts) => {
-        if (!cancelled) setLiveHistory(pts);
+    Promise.all([
+      intelligenceService.getProductPriceHistory(product.id, apiBaseUrl),
+      intelligenceService.getLatestPrice(product.id, apiBaseUrl).catch(() => null),
+    ])
+      .then(([pts, latest]) => {
+        if (!cancelled) {
+          setLiveHistory(pts);
+          setLatestInfo(latest);
+        }
       })
       .catch((err: unknown) => {
         if (!cancelled) {
@@ -62,14 +69,22 @@ export function ProductDetailModal({
 
   if (!product) return null;
 
-  const sourceCurrency = product.currency ?? 'MAD';
+  const sourceCurrency = latestInfo?.currency ?? product.currency ?? 'MAD';
+  const effectiveCurrent = latestInfo?.currentPrice ?? product.currentPrice;
+  const effectivePrevious = latestInfo?.previousPrice ?? product.previousPrice ?? null;
+  const effectiveAbsVar =
+    latestInfo?.variationAmount ??
+    (effectiveCurrent !== null && effectivePrevious !== null
+      ? effectiveCurrent - effectivePrevious
+      : null);
   const chartHistory = liveHistory ?? [];
-  const verifiedUrl = safeExternalUrl(product.sourceUrl);
+  const verifiedUrl = safeExternalUrl(latestInfo?.sourceUrl ?? product.sourceUrl);
 
   const deltaPct =
-    product.previousPrice && product.previousPrice > 0
-      ? ((product.currentPrice - product.previousPrice) / product.previousPrice) * 100
-      : null;
+    latestInfo?.variationPct ??
+    (effectiveCurrent !== null && effectivePrevious && effectivePrevious > 0
+      ? ((effectiveCurrent - effectivePrevious) / effectivePrevious) * 100
+      : null);
 
   const availabilityLabel =
     product.availability === 'in_stock'
@@ -112,13 +127,18 @@ export function ProductDetailModal({
                 {lang === 'fr' ? 'Prix actuel' : 'Current price'}
               </div>
               <div className="font-mono text-xl font-semibold text-[var(--text-primary)] tabular-nums mt-0.5">
-                {product.currentPrice > 0
-                  ? formatCurrency(product.currentPrice, currency, sourceCurrency)
-                  : '—'}
+                {effectiveCurrent !== null && effectiveCurrent > 0
+                  ? formatCurrency(effectiveCurrent, currency, sourceCurrency)
+                  : lang === 'fr'
+                    ? 'Données indisponibles'
+                    : 'Data unavailable'}
               </div>
-              {product.previousPrice && deltaPct !== null && (
+              {effectivePrevious !== null && deltaPct !== null && (
                 <div className="text-xs font-mono text-[var(--text-muted)] tabular-nums mt-0.5">
-                  {formatCurrency(product.previousPrice, currency, sourceCurrency)} ({formatPercent(deltaPct)})
+                  {lang === 'fr' ? 'Préc. ' : 'Prev. '}
+                  {formatCurrency(effectivePrevious, currency, sourceCurrency)} (
+                  {effectiveAbsVar !== null ? `${effectiveAbsVar >= 0 ? '+' : ''}${effectiveAbsVar.toFixed(2)} ${sourceCurrency} · ` : ''}
+                  {formatPercent(deltaPct)})
                 </div>
               )}
             </div>
@@ -186,19 +206,38 @@ export function ProductDetailModal({
                 </span>
               )}
             </div>
-            <div className="sm:col-span-2">
-              <span className="text-[var(--text-muted)]">
-                {lang === 'fr' ? 'Caractéristiques :' : 'Specifications:'}{' '}
-              </span>
-              <span className="text-[var(--text-primary)]">{product.specs.join(' · ')}</span>
-            </div>
-            <div className="sm:col-span-2">
-              <span className="text-[var(--text-muted)]">
-                {lang === 'fr' ? 'Dernière collecte :' : 'Last collection:'}{' '}
-              </span>
-              <span className="font-mono text-[var(--text-secondary)]">
-                {formatDateShort(product.collectedAt, lang)}
-              </span>
+            {product.specs.length > 0 && (
+              <div className="sm:col-span-2">
+                <span className="text-[var(--text-muted)]">
+                  {lang === 'fr' ? 'Caractéristiques :' : 'Specifications:'}{' '}
+                </span>
+                <span className="text-[var(--text-primary)]">{product.specs.join(' · ')}</span>
+              </div>
+            )}
+            <div className="sm:col-span-2 flex flex-wrap gap-x-6 gap-y-1">
+              <div>
+                <span className="text-[var(--text-muted)]">
+                  {lang === 'fr' ? 'Dernière vérification :' : 'Last checked:'}{' '}
+                </span>
+                <span className="font-mono text-[var(--text-secondary)]">
+                  {formatDateShort(latestInfo?.lastCheckedAt ?? product.collectedAt, lang)}
+                </span>
+              </div>
+              <div>
+                <span className="text-[var(--text-muted)]">
+                  {lang === 'fr' ? 'Dernier changement :' : 'Last changed:'}{' '}
+                </span>
+                <span className="font-mono text-[var(--text-secondary)]">
+                  {(latestInfo?.lastChangedAt ?? product.collectedAt)
+                    ? formatDateShort(latestInfo?.lastChangedAt ?? product.collectedAt, lang)
+                    : 'Non disponible'}
+                </span>
+              </div>
+              {latestInfo?.isStale && (
+                <span className="px-1.5 py-0.5 rounded border text-[10px] font-mono font-semibold bg-[#F59E0B]/15 text-[#F59E0B] border-[#F59E0B]/30">
+                  STALE
+                </span>
+              )}
             </div>
           </div>
         </div>

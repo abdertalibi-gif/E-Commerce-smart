@@ -7,7 +7,7 @@ from urllib.parse import urljoin
 
 import requests
 
-from app.scrapers.base_scraper import BaseScraper, ScrapedProduct, ScrapeResult
+from app.scrapers.base_scraper import BaseScraper, RateLimitedError, ScrapedProduct, ScrapeResult
 
 logger = logging.getLogger("smart_ecommerce.scrapers.ultrapc")
 
@@ -47,18 +47,33 @@ class UltraPCScraper(BaseScraper):
             if price is None:
                 continue
 
-            href = str(title_el.get("href") or "")
-            product_url = urljoin(base_url, href) if href else base_url
+            href = str(title_el.get("href") or "").strip()
+            if not href:
+                continue
+            product_url = urljoin(base_url, href)
             m_id = re.search(r"/(\d+)-", product_url)
             sku = f"UPC-{m_id.group(1)}" if m_id else f"UPC-{re.sub(r'[^A-Z0-9]', '', title.upper())[:12]}"
-            brand_guess = title.split()[0] if title.split() else "UltraPC"
+            brand_el = article.select_one(".product-brand, [data-brand]")
+            brand_val = (
+                brand_el.get_text(" ", strip=True)
+                if brand_el and brand_el.get_text(strip=True)
+                else "Non spécifiée"
+            )
+
+            art_txt = article.get_text(" ", strip=True).lower()
+            if any(k in art_txt for k in ("rupture", "épuisé", "out of stock", "indisponible")):
+                availability = "out_of_stock"
+            elif "en stock" in art_txt or "disponible" in art_txt:
+                availability = "in_stock"
+            else:
+                availability = "unverified"
 
             img_src = str(img_el.get("src")) if img_el and img_el.get("src") else None
             desc_txt = desc_el.get_text(" ", strip=True) if desc_el else None
 
             candidate = ScrapedProduct(
                 name=title,
-                brand=brand_guess,
+                brand=brand_val,
                 model_ref=sku,
                 category="Informatique",
                 price=price,
@@ -67,7 +82,7 @@ class UltraPCScraper(BaseScraper):
                 platform="UltraPC",
                 website_url="https://www.ultrapc.ma",
                 source_url=product_url,
-                availability="in_stock",
+                availability=availability,
                 verification_status="verified",
                 collected_at=self.utc_now(),
                 description=desc_txt,
@@ -94,9 +109,15 @@ class UltraPCScraper(BaseScraper):
             return ScrapeResult(source=self.source_name, status="failed", errors=[str(exc)])
 
         if not self.is_allowed_by_robots(url):
-            msg = f"Collecte UltraPC bloquée par robots.txt pour {url}."
+            deny_status = self._robots_denial_status()
+            msg = f"Collecte UltraPC refusée ({deny_status}) par robots.txt pour {url}."
             logger.info(msg)
-            return ScrapeResult(source=self.source_name, status="blocked_policy", errors=[msg])
+            return ScrapeResult(
+                source=self.source_name,
+                status=deny_status,
+                errors=[msg],
+                http_status=self._last_robots_status,
+            )
 
         collected: List[ScrapedProduct] = []
         errors: List[str] = []
@@ -106,36 +127,64 @@ class UltraPCScraper(BaseScraper):
         for _ in range(max_pages):
             if not current_url:
                 break
+            if not self.is_allowed_by_robots(current_url):
+                errors.append(f"Pagination bloquée par robots.txt pour {current_url}.")
+                break
             try:
                 html = self.fetch_html(current_url)
                 pages_visited += 1
                 page_items, next_url = self.parse_catalog_html(html, base_url=current_url)
                 collected.extend(page_items)
                 current_url = next_url
-            except PermissionError as exc:
+            except RateLimitedError as exc:
                 errors.append(str(exc))
+                deduped_partial = self.deduplicate_products(collected)
                 return ScrapeResult(
                     source=self.source_name,
-                    status="blocked_policy",
-                    products=self.deduplicate_products(collected),
+                    status="partial_success" if deduped_partial else "rate_limited",
+                    products=deduped_partial,
                     errors=errors,
                     pages_visited=pages_visited,
+                    examined_count=len(deduped_partial),
+                    http_status=429,
+                )
+            except PermissionError as exc:
+                errors.append(str(exc))
+                deduped_partial = self.deduplicate_products(collected)
+                return ScrapeResult(
+                    source=self.source_name,
+                    status="partial_success" if deduped_partial else "blocked_policy",
+                    products=deduped_partial,
+                    errors=errors,
+                    pages_visited=pages_visited,
+                    examined_count=len(deduped_partial),
+                    http_status=self._last_http_status,
                 )
             except requests.RequestException as exc:
                 errors.append(f"Source UltraPC indisponible: {exc}")
+                deduped_partial = self.deduplicate_products(collected)
                 return ScrapeResult(
                     source=self.source_name,
-                    status="completed" if collected else "source_unavailable",
-                    products=self.deduplicate_products(collected),
+                    status="partial_success" if deduped_partial else "source_unavailable",
+                    products=deduped_partial,
                     errors=errors,
                     pages_visited=pages_visited,
+                    examined_count=len(deduped_partial),
+                    http_status=self._last_http_status,
                 )
 
         deduped = self.deduplicate_products(collected)
+        status = (
+            "partial_success"
+            if (deduped and errors)
+            else ("completed" if deduped else "source_unavailable")
+        )
         return ScrapeResult(
             source=self.source_name,
-            status="completed" if deduped else "source_unavailable",
+            status=status,
             products=deduped,
             errors=errors,
             pages_visited=pages_visited,
+            examined_count=len(deduped),
+            http_status=self._last_http_status,
         )

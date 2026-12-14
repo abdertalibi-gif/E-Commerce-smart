@@ -7,6 +7,7 @@ from typing import Optional
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from app.core.categories import normalize_category
 from app.models.category import Category
 from app.models.price_history import PriceHistory
 from app.models.product import Product
@@ -70,13 +71,14 @@ def upsert_product(
         select(Product).where(Product.model_ref == model_ref)
     ).scalar_one_or_none()
     if product:
+        was_manual = product.source == "manual"
         if description and not product.description:
             product.description = description
         if image_url and not product.image_url:
             product.image_url = image_url
-        if source and source != "manual" and product.source == "manual":
+        if source and source != "manual" and was_manual:
             product.source = source
-        if source_url and (not product.source_url or product.source == "manual"):
+        if source_url and (not product.source_url or was_manual):
             product.source_url = source_url
         db.flush()
         return product
@@ -109,6 +111,7 @@ def _build_products_out_bulk(db: Session, products: list[Product]) -> list[Produ
         .where(
             PriceHistory.product_id.in_(product_ids),
             PriceHistory.verification_status == "verified",
+            PriceHistory.price > 0,
         )
         .order_by(PriceHistory.collected_at.desc(), PriceHistory.id.desc())
     ).all()
@@ -134,7 +137,7 @@ def _build_products_out_bulk(db: Session, products: list[Product]) -> list[Produ
         latest_prices = prices_by_pid.get(prod.id, [])
         latest_price = None
         previous_price = None
-        currency = "MAD"
+        currency = None
         platform = None
         seller_name = None
         availability = "unverified"
@@ -146,16 +149,16 @@ def _build_products_out_bulk(db: Session, products: list[Product]) -> list[Produ
         if latest_prices:
             p0, s0 = latest_prices[0]
             latest_price = float(p0.price)
-            currency = p0.currency
+            currency = p0.currency.upper() if p0.currency else None
             platform = s0.platform
             seller_name = s0.name
             availability = p0.availability
             source = p0.source or prod.source or "manual"
             source_url = p0.source_url or prod.source_url
-            verification_status = p0.verification_status or "verified"
+            verification_status = p0.verification_status or "unverified"
             last_collected_at = p0.collected_at
             for p_prev, _ in latest_prices[1:]:
-                if p_prev.currency == p0.currency:
+                if p_prev.seller_id == p0.seller_id and (p_prev.currency or "").upper() == (currency or ""):
                     previous_price = float(p_prev.price)
                     break
 
@@ -166,7 +169,7 @@ def _build_products_out_bulk(db: Session, products: list[Product]) -> list[Produ
                 name=prod.name,
                 brand=prod.brand,
                 model_ref=prod.model_ref,
-                category=prod.category,
+                category=normalize_category(prod.category),
                 description=prod.description,
                 image_url=prod.image_url,
                 source=source,
@@ -197,6 +200,7 @@ def list_products(
     category: Optional[str] = None,
     platform: Optional[str] = None,
     brand: Optional[str] = None,
+    currency: Optional[str] = None,
     sort_by: str = "created_at_desc",
     page: int = 1,
     page_size: int = 12,
@@ -223,17 +227,57 @@ def list_products(
             .where(
                 Seller.platform == platform,
                 PriceHistory.verification_status == "verified",
+                PriceHistory.price > 0,
             )
         )
         stmt = stmt.where(Product.id.in_(sub))
+    if currency:
+        curr_code = currency.strip().upper()
+        sub_curr = select(PriceHistory.product_id).where(
+            PriceHistory.currency == curr_code,
+            PriceHistory.verification_status == "verified",
+            PriceHistory.price > 0,
+        )
+        stmt = stmt.where(Product.id.in_(sub_curr))
+
+    if sort_by == "created_at_desc":
+        total = int(db.execute(select(func.count()).select_from(stmt.subquery())).scalar_one() or 0)
+        total_pages = max(1, math.ceil(total / page_size))
+        offset = (page - 1) * page_size
+        paged_products = (
+            db.execute(stmt.order_by(Product.id.desc()).offset(offset).limit(page_size))
+            .scalars()
+            .all()
+        )
+        items = _build_products_out_bulk(db, list(paged_products))
+        return PaginatedResponse[ProductOut](
+            items=items,
+            total=total,
+            page=page,
+            page_size=page_size,
+            total_pages=total_pages,
+        )
 
     all_products = db.execute(stmt.order_by(Product.id.desc())).scalars().all()
     enriched = _build_products_out_bulk(db, list(all_products))
 
     if sort_by == "price_asc":
-        enriched.sort(key=lambda x: (x.latest_price is None, x.latest_price or 0.0))
+        # Isoler les devises lors du tri pour éviter d'intercaler MAD, EUR et GBP numériquement
+        enriched.sort(
+            key=lambda x: (
+                x.latest_price is None,
+                x.currency or "ZZZ",
+                x.latest_price or 0.0,
+            )
+        )
     elif sort_by == "price_desc":
-        enriched.sort(key=lambda x: (x.latest_price is None, -(x.latest_price or 0.0)))
+        enriched.sort(
+            key=lambda x: (
+                x.latest_price is None,
+                x.currency or "ZZZ",
+                -(x.latest_price or 0.0),
+            )
+        )
     elif sort_by == "rating_desc":
         enriched.sort(key=lambda x: (x.avg_rating is None, -(x.avg_rating or 0.0)))
 

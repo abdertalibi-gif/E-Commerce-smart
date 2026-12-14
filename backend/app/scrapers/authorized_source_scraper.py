@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from typing import List, Optional
@@ -7,7 +8,7 @@ from urllib.parse import urljoin
 
 import requests
 
-from app.scrapers.base_scraper import BaseScraper, ScrapedProduct, ScrapeResult
+from app.scrapers.base_scraper import BaseScraper, RateLimitedError, ScrapedProduct, ScrapeResult
 
 logger = logging.getLogger("smart_ecommerce.scrapers.authorized")
 
@@ -46,9 +47,15 @@ class AuthorizedSourceScraper(BaseScraper):
             if price_gbp is None:
                 continue
 
-            href = str(title_el.get("href") or title)
+            href = str(title_el.get("href") or "").strip()
+            if not href:
+                continue
             product_url = urljoin(base_url, href)
-            slug = re.sub(r"[^A-Z0-9]", "", href.upper())[-14:] or "BOOK"
+            m_book = re.search(r"_(\d+)/index\.html", href)
+            if m_book:
+                slug = f"BK-{m_book.group(1)}"
+            else:
+                slug = hashlib.sha256(product_url.encode("utf-8")).hexdigest()[:12].upper()
             img_src = str(img_el.get("src")) if img_el and img_el.get("src") else None
             resolved_img = urljoin(base_url, img_src) if img_src else None
 
@@ -101,8 +108,14 @@ class AuthorizedSourceScraper(BaseScraper):
             return ScrapeResult(source=self.source_name, status="failed", errors=[str(exc)])
 
         if not self.is_allowed_by_robots(url):
-            msg = f"Collecte bloquée par robots.txt pour {url}"
-            return ScrapeResult(source=self.source_name, status="blocked_policy", errors=[msg])
+            deny_status = self._robots_denial_status()
+            msg = f"Collecte refusée ({deny_status}) par robots.txt pour {url}"
+            return ScrapeResult(
+                source=self.source_name,
+                status=deny_status,
+                errors=[msg],
+                http_status=self._last_robots_status,
+            )
 
         collected: List[ScrapedProduct] = []
         errors: List[str] = []
@@ -112,11 +125,15 @@ class AuthorizedSourceScraper(BaseScraper):
         for _ in range(max_pages):
             if not current_url:
                 break
+            if not self.is_allowed_by_robots(current_url):
+                errors.append(f"Pagination bloquée par robots.txt pour {current_url}")
+                break
             try:
                 if use_playwright:
                     try:
                         html = self.fetch_html_playwright(current_url, wait_selector="article.product_pod")
-                    except RuntimeError:
+                    except RuntimeError as exc:
+                        logger.info("Playwright indisponible (%s), bascule sur Requests.", exc)
                         html = self.fetch_html(current_url)
                 else:
                     html = self.fetch_html(current_url)
@@ -125,31 +142,55 @@ class AuthorizedSourceScraper(BaseScraper):
                 page_items, next_url = self.parse_books_html(html, base_url=current_url)
                 collected.extend(page_items)
                 current_url = next_url
-            except PermissionError as exc:
+            except RateLimitedError as exc:
                 errors.append(str(exc))
+                deduped_partial = self.deduplicate_products(collected)
                 return ScrapeResult(
                     source=self.source_name,
-                    status="blocked_policy",
-                    products=self.deduplicate_products(collected),
+                    status="partial_success" if deduped_partial else "rate_limited",
+                    products=deduped_partial,
                     errors=errors,
                     pages_visited=pages_visited,
+                    examined_count=len(deduped_partial),
+                    http_status=429,
+                )
+            except PermissionError as exc:
+                errors.append(str(exc))
+                deduped_partial = self.deduplicate_products(collected)
+                return ScrapeResult(
+                    source=self.source_name,
+                    status="partial_success" if deduped_partial else "blocked_policy",
+                    products=deduped_partial,
+                    errors=errors,
+                    pages_visited=pages_visited,
+                    examined_count=len(deduped_partial),
+                    http_status=self._last_http_status,
                 )
             except requests.RequestException as exc:
                 errors.append(f"Source indisponible: {exc}")
+                deduped_partial = self.deduplicate_products(collected)
                 return ScrapeResult(
                     source=self.source_name,
-                    status="completed" if collected else "source_unavailable",
-                    products=self.deduplicate_products(collected),
+                    status="partial_success" if deduped_partial else "source_unavailable",
+                    products=deduped_partial,
                     errors=errors,
                     pages_visited=pages_visited,
+                    examined_count=len(deduped_partial),
+                    http_status=self._last_http_status,
                 )
 
         deduped = self.deduplicate_products(collected)
-        status = "completed" if deduped else "source_unavailable"
+        status = (
+            "partial_success"
+            if (deduped and errors)
+            else ("completed" if pages_visited > 0 else "source_unavailable")
+        )
         return ScrapeResult(
             source=self.source_name,
             status=status,
             products=deduped,
             errors=errors,
             pages_visited=pages_visited,
+            examined_count=len(deduped),
+            http_status=self._last_http_status,
         )

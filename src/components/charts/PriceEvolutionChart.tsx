@@ -46,68 +46,81 @@ export function PriceEvolutionChart({
     )
   );
 
-  if (data.length === 0 || seriesKeys.length === 0) {
+  if (data.length < 2 || seriesKeys.length === 0) {
     return (
       <div
-        className="w-full flex items-center justify-center text-xs text-[var(--text-muted)]"
+        className="w-full flex flex-col items-center justify-center text-center px-4 text-xs text-[var(--text-muted)] space-y-1"
         style={{ height }}
       >
-        Aucune série temporelle disponible pour ce produit.
+        <span className="font-medium text-[var(--text-secondary)]">
+          Historique insuffisant pour calculer cette évolution.
+        </span>
+        <span>
+          ({data.length} observation(s) enregistrée(s) — minimum 2 dates requises)
+        </span>
       </div>
     );
   }
 
   return (
-    <div className="w-full" style={{ height }}>
-      <ResponsiveContainer width="100%" height="100%">
-        <LineChart data={data} margin={{ top: 10, right: 16, left: 4, bottom: 4 }}>
-          <CartesianGrid stroke="var(--chart-grid)" strokeDasharray="3 3" vertical={false} />
-          <XAxis
-            dataKey="date"
-            stroke="var(--chart-axis)"
-            tick={{ fill: 'var(--chart-axis)', fontSize: 12 }}
-            axisLine={false}
-            tickLine={false}
-          />
-          <YAxis
-            stroke="var(--chart-axis)"
-            tick={{ fill: 'var(--chart-axis)', fontSize: 11 }}
-            axisLine={false}
-            tickLine={false}
-            width={78}
-            tickFormatter={(val: number) =>
-              formatCurrency(val, currency, effectiveSourceCurrency)
-            }
-          />
-          <Tooltip
-            contentStyle={{
-              backgroundColor: 'var(--chart-tooltip-bg)',
-              borderColor: 'var(--border-subtle)',
-              borderRadius: '0.75rem',
-              fontSize: '12px',
-              color: 'var(--text-primary)',
-            }}
-            formatter={(value) => [
-              formatCurrency(Number(value ?? 0), currency, effectiveSourceCurrency),
-              '',
-            ]}
-          />
-          <Legend wrapperStyle={{ fontSize: '12px', paddingTop: '8px' }} />
-          {seriesKeys.map((key, idx) => (
-            <Line
-              key={key}
-              type="monotone"
-              dataKey={key}
-              name={SERIES_LABELS[key] ?? key}
-              stroke={SERIES_COLORS[idx % SERIES_COLORS.length]}
-              strokeWidth={2.25}
-              dot={{ r: 3.5 }}
-              activeDot={{ r: 5 }}
-              connectNulls
+    <div className="space-y-2">
+      <div className="w-full" style={{ height }}>
+        <ResponsiveContainer width="100%" height="100%">
+          <LineChart data={data} margin={{ top: 10, right: 16, left: 4, bottom: 4 }}>
+            <CartesianGrid stroke="var(--chart-grid)" strokeDasharray="3 3" vertical={false} />
+            <XAxis
+              dataKey="date"
+              stroke="var(--chart-axis)"
+              tick={{ fill: 'var(--chart-axis)', fontSize: 12 }}
+              axisLine={false}
+              tickLine={false}
             />
-          ))}
-        </LineChart>
-      </ResponsiveContainer>
+            <YAxis
+              stroke="var(--chart-axis)"
+              tick={{ fill: 'var(--chart-axis)', fontSize: 11 }}
+              axisLine={false}
+              tickLine={false}
+              width={78}
+              tickFormatter={(val: number) =>
+                formatCurrency(val, currency, effectiveSourceCurrency)
+              }
+            />
+            <Tooltip
+              contentStyle={{
+                backgroundColor: 'var(--chart-tooltip-bg)',
+                borderColor: 'var(--border-subtle)',
+                borderRadius: '0.75rem',
+                fontSize: '12px',
+                color: 'var(--text-primary)',
+              }}
+              formatter={(value) => [
+                formatCurrency(Number(value ?? 0), currency, effectiveSourceCurrency),
+                '',
+              ]}
+            />
+            <Legend wrapperStyle={{ fontSize: '12px', paddingTop: '8px' }} />
+            {seriesKeys.map((key, idx) => (
+              <Line
+                key={key}
+                type="monotone"
+                dataKey={key}
+                name={SERIES_LABELS[key] ?? key}
+                stroke={SERIES_COLORS[idx % SERIES_COLORS.length]}
+                strokeWidth={2.25}
+                dot={{ r: 3.5 }}
+                activeDot={{ r: 5 }}
+                connectNulls
+              />
+            ))}
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+      <div className="text-[11px] font-mono text-[var(--text-muted)] flex flex-wrap justify-between gap-2">
+        <span>Métrique : Prix observé ({effectiveSourceCurrency ?? 'Devise source'})</span>
+        <span>
+          {data.length} observation(s) · {data[0]?.date} → {data[data.length - 1]?.date}
+        </span>
+      </div>
     </div>
   );
 }

@@ -355,6 +355,13 @@ export function SentimentAnalysisPage({
                     Source : {prediction.model_source}
                   </div>
                 </>
+              ) : prediction.status === 'unsupported_language' ? (
+                <div className="space-y-1">
+                  <div className="text-[#F59E0B] font-semibold">
+                    Langue non couverte ({prediction.detected_language ?? 'ar/darija'}) — prédiction abstenue
+                  </div>
+                  <div className="text-[var(--text-secondary)]">{prediction.message}</div>
+                </div>
               ) : (
                 <div className="text-[#F59E0B] font-medium">{prediction.message}</div>
               )}

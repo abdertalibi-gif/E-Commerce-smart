@@ -29,14 +29,28 @@ export function formatCurrency(
   }
 }
 
+const BLOCKED_SOURCE_PATH_MARKERS = [
+  '/login',
+  '/signin',
+  '/sign-in',
+  '/register',
+  '/customer/account',
+  '/checkout',
+  '/cart',
+];
+
 export function safeExternalUrl(raw?: string | null): string | null {
   if (!raw) return null;
   try {
     const parsed = new URL(raw);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return parsed.toString();
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
     }
-    return null;
+    const path = parsed.pathname.toLowerCase();
+    if (BLOCKED_SOURCE_PATH_MARKERS.some((marker) => path.includes(marker))) {
+      return null;
+    }
+    return parsed.toString();
   } catch {
     return null;
   }

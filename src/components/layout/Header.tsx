@@ -65,13 +65,18 @@ export function Header({
     return () => window.clearTimeout(timeout);
   }, [live.lastChangeAt]);
 
+  const pollSec = Math.round((live.pollIntervalMs || LIVE_POLL_INTERVAL_MS) / 1000);
   const liveTitle = live.online
-    ? `Synchronisation automatique toutes les ${LIVE_POLL_INTERVAL_MS / 1000} s${
+    ? `Synchronisation automatique toutes les ${pollSec} s${
+        live.lastSyncAt
+          ? ` · dernière synchro ${new Date(live.lastSyncAt).toLocaleTimeString()}`
+          : ''
+      }${
         live.lastChangeAt
-          ? ` · dernière mise à jour ${new Date(live.lastChangeAt).toLocaleTimeString()}`
+          ? ` · dernier changement ${new Date(live.lastChangeAt).toLocaleTimeString()}`
           : ''
       }`
-    : 'Backend indisponible — nouvelles tentatives automatiques';
+    : `Backend indisponible${live.error ? ` (${live.error})` : ''} — nouvelles tentatives automatiques`;
 
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);

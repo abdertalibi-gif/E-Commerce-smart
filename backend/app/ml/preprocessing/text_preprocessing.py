@@ -49,23 +49,26 @@ def detect_language_simple(text: Optional[str]) -> str:
     if re.search(r"[\u0600-\u06FF]", cleaned):
         return "ar"
 
-    tokens = set(re.findall(r"\b[a-zA-Z0-9àâäéèêëîïôöùûüç']+\b", cleaned.lower()))
+    # Séparer les élisions (c'est, l'écran) pour matcher correctement les marqueurs FR/EN
+    tokens = set(re.findall(r"[a-z0-9àâäéèêëîïôöùûüç]+", cleaned.lower()))
     if not tokens:
         return "unknown"
 
-    if tokens.intersection(DARIJA_LATIN_MARKERS):
-        return "darija"
-
+    darija_hits = len(tokens.intersection(DARIJA_LATIN_MARKERS))
     fr_hits = len(tokens.intersection(FRENCH_MARKERS))
     en_hits = len(tokens.intersection(ENGLISH_MARKERS))
 
+    if darija_hits > 0 and darija_hits >= max(fr_hits, en_hits):
+        return "darija"
     if fr_hits > en_hits and fr_hits > 0:
         return "fr"
     if en_hits > fr_hits and en_hits > 0:
         return "en"
     if re.search(r"[éèêëàâäîïôöùûüç]", cleaned.lower()):
         return "fr"
-    return "en" if en_hits > 0 else ("fr" if fr_hits > 0 else "unknown")
+    if darija_hits > 0:
+        return "darija"
+    return "fr" if fr_hits > 0 else ("en" if en_hits > 0 else "unknown")
 
 
 def summarize_languages(texts: List[str]) -> Dict[str, int]:

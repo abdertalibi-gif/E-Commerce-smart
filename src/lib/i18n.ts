@@ -94,12 +94,12 @@ export const PAGE_META: Record<
   'ai-insights': {
     fr: {
       title: 'AI Insights & Modèles ML',
-      subtitle: 'Espace réservé aux modèles Machine Learning — en attente de connexion backend',
+      subtitle: 'Prévisions, anomalies, clustering et recommandations exécutés sur données SQL vérifiées',
       navLabel: 'AI Insights',
     },
     en: {
       title: 'AI Insights & ML Models',
-      subtitle: 'Dedicated workspace for Machine Learning models — awaiting backend connection',
+      subtitle: 'Forecasting, anomaly detection, clustering, and recommendations on verified SQL data',
       navLabel: 'AI Insights',
     },
   },
@@ -125,6 +125,18 @@ export const PAGE_META: Record<
       title: 'Data Sources',
       subtitle: 'Connector readiness for Amazon, Jumia, and authorized sources (Part 2)',
       navLabel: 'Data Sources',
+    },
+  },
+  quality: {
+    fr: {
+      title: 'Qualité & Provenance des Données',
+      subtitle: 'Score d’intégrité, fraîcheur par source, doublons, devises et statut de vérification',
+      navLabel: 'Qualité Données',
+    },
+    en: {
+      title: 'Data Quality & Provenance',
+      subtitle: 'Integrity score, freshness rules, duplicate checks, currencies, and verification status',
+      navLabel: 'Data Quality',
     },
   },
   reports: {

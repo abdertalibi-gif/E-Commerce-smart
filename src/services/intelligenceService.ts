@@ -46,7 +46,7 @@ interface BackendProductOut {
   created_at: string;
   latest_price: number | null;
   previous_price: number | null;
-  currency: string;
+  currency: string | null;
   platform: string | null;
   seller_name: string | null;
   availability: string;
@@ -121,9 +121,9 @@ interface BackendCompetitorOut {
   platform: string;
   website_url: string;
   products_tracked: number;
-  avg_price: number;
+  avg_price: number | null;
   currency?: string | null;
-  price_index_vs_market: number;
+  price_index_vs_market: number | null;
   avg_rating: number | null;
   total_reviews: number;
   top_categories: string[];
@@ -184,7 +184,7 @@ function mapBackendProduct(item: BackendProductOut): Product {
   const plat = normalizePlatform(item.platform);
   const point: Product['priceHistory'][number] = {
     date: (item.last_collected_at ?? item.created_at).slice(0, 10),
-    currency: item.currency,
+    currency: item.currency ?? undefined,
   };
   if (item.latest_price !== null) {
     point[plat] = item.latest_price;
@@ -197,16 +197,16 @@ function mapBackendProduct(item: BackendProductOut): Product {
     brand: item.brand,
     category: mapCategory(item.category),
     platform: plat,
-    seller: item.seller_name ?? plat,
-    currentPrice: item.latest_price ?? 0,
+    seller: item.seller_name ?? 'Vendeur non renseigné',
+    currentPrice: item.latest_price,
     previousPrice: item.previous_price ?? undefined,
-    currency: item.currency,
+    currency: item.currency ?? undefined,
     rating: item.avg_rating,
     reviewCount: item.review_count,
     collectedAt: item.last_collected_at ?? item.created_at,
     imageUrl: item.image_url ?? undefined,
     fallbackIcon: 'laptop',
-    specs: item.description ? [item.description] : [item.category],
+    specs: item.description ? [item.description] : [],
     availability:
       item.availability === 'in_stock' ||
       item.availability === 'low_stock' ||
@@ -226,11 +226,12 @@ export const intelligenceService = {
   },
 
   async getDashboardSummary(
-    _range: DateRangeOption,
+    range: DateRangeOption,
     baseUrl = DEFAULT_API_CONFIG.baseUrl
   ): Promise<DashboardSummary> {
+    const periodParam = encodeURIComponent(range || 'all');
     const [stats, health] = await Promise.all([
-      apiRequest<BackendOverviewOut>('/statistics/overview', undefined, baseUrl),
+      apiRequest<BackendOverviewOut>(`/statistics/overview?period=${periodParam}`, undefined, baseUrl),
       apiRequest<BackendHealthOut>('/health', undefined, baseUrl).catch(() => null),
     ]);
     return {
@@ -312,7 +313,7 @@ export const intelligenceService = {
       category: mapCategory(row.category),
       variantLabel: row.model_ref,
       specsSummary: `${row.brand} · ${row.category}`,
-      currency: row.currency ?? row.offers[0]?.currency ?? 'MAD',
+      currency: row.currency ?? row.offers[0]?.currency ?? undefined,
       comparable: row.comparable ?? true,
       coherenceWarnings: row.coherence_warnings ?? [],
       offers: row.offers.map((o) => ({
@@ -332,40 +333,45 @@ export const intelligenceService = {
         lastCollectedAt: o.collected_at,
         productUrlLabel: o.seller_name,
       })),
-      minPrice: row.min_price ?? 0,
-      maxPrice: row.max_price ?? 0,
-      spreadAmount: row.spread_amount ?? 0,
-      spreadPct: row.spread_pct ?? 0,
+      minPrice: row.min_price ?? null,
+      maxPrice: row.max_price ?? null,
+      spreadAmount: row.spread_amount ?? null,
+      spreadPct: row.spread_pct ?? null,
       cheapestPlatform: normalizePlatform(row.cheapest_platform),
-      lastCollectedAt: row.last_collected_at ?? new Date().toISOString(),
+      lastCollectedAt: row.last_collected_at ?? null,
     }));
   },
 
   async getCompetitors(baseUrl = DEFAULT_API_CONFIG.baseUrl): Promise<CompetitorProfile[]> {
     const rows = await apiRequest<BackendCompetitorOut[]>('/competitors', undefined, baseUrl);
-    return rows.map((c) => ({
-      id: String(c.seller_id),
-      sellerName: c.seller_name,
-      platform: normalizePlatform(c.platform),
-      websiteUrl: c.website_url,
-      productsTracked: c.products_tracked,
-      avgPriceMad: c.avg_price,
-      currency: c.currency ?? null,
-      priceIndexVsMarket: c.price_index_vs_market,
-      avgRating: c.avg_rating,
-      totalReviews: c.total_reviews,
-      topCategories: c.top_categories,
-      stockReliabilityPct: c.stock_reliability_pct,
-      avgPriceGapPct: Number((c.price_index_vs_market - 100).toFixed(1)),
-      positioning:
-        c.price_index_vs_market < 96
-          ? 'Leader Prix'
-          : c.price_index_vs_market < 100
-            ? 'Compétitif'
-            : c.price_index_vs_market <= 104
-              ? 'Milieu de Gamme'
-              : 'Premium',
-    }));
+    return rows.map((c) => {
+      const idx = c.price_index_vs_market;
+      return {
+        id: String(c.seller_id),
+        sellerName: c.seller_name,
+        platform: normalizePlatform(c.platform),
+        websiteUrl: c.website_url,
+        productsTracked: c.products_tracked,
+        avgPriceMad: c.avg_price,
+        currency: c.currency ?? null,
+        priceIndexVsMarket: idx,
+        avgRating: c.avg_rating,
+        totalReviews: c.total_reviews,
+        topCategories: c.top_categories,
+        stockReliabilityPct: c.stock_reliability_pct,
+        avgPriceGapPct: idx !== null ? Number((idx - 100).toFixed(1)) : null,
+        positioning:
+          idx === null
+            ? 'Non disponible'
+            : idx < 96
+              ? 'Leader Prix'
+              : idx < 100
+                ? 'Compétitif'
+                : idx <= 104
+                  ? 'Milieu de Gamme'
+                  : 'Premium',
+      };
+    });
   },
 
   async getReviews(baseUrl = DEFAULT_API_CONFIG.baseUrl): Promise<CustomerReview[]> {
@@ -420,9 +426,23 @@ export const intelligenceService = {
         automation_policy: string;
         scraper_mode: string;
         is_executable: boolean;
+        enabled?: boolean;
         connection_status: string;
+        monitor_status?: string;
+        interval_seconds?: number;
         last_collected_at: string | null;
+        last_checked_at?: string | null;
+        last_changed_at?: string | null;
+        next_run_at?: string | null;
+        stale?: boolean;
+        data_age_seconds?: number | null;
         products_scraped: number;
+        products_examined?: number;
+        prices_changed?: number;
+        prices_unchanged?: number;
+        rejected_count?: number;
+        error_count?: number;
+        duration_seconds?: number | null;
         last_job_status: string | null;
         notes: string;
       }[]
@@ -436,9 +456,23 @@ export const intelligenceService = {
       automationPolicy: r.automation_policy,
       scraperMode: r.scraper_mode,
       isExecutable: r.is_executable,
+      enabled: r.enabled,
       connectionStatus: r.connection_status,
+      monitorStatus: r.monitor_status,
+      intervalSeconds: r.interval_seconds,
       lastCollectedAt: r.last_collected_at,
+      lastCheckedAt: r.last_checked_at ?? r.last_collected_at,
+      lastChangedAt: r.last_changed_at ?? null,
+      nextRunAt: r.next_run_at ?? null,
+      stale: r.stale ?? false,
+      dataAgeSeconds: r.data_age_seconds ?? null,
       productsScraped: r.products_scraped,
+      productsExamined: r.products_examined ?? r.products_scraped,
+      pricesChanged: r.prices_changed ?? 0,
+      pricesUnchanged: r.prices_unchanged ?? 0,
+      rejectedCount: r.rejected_count ?? 0,
+      errorCount: r.error_count ?? 0,
+      durationSeconds: r.duration_seconds ?? null,
       lastJobStatus: r.last_job_status,
       notes: r.notes,
     }));
@@ -452,9 +486,17 @@ export const intelligenceService = {
         id: number;
         source: string;
         status: string;
+        monitor_status?: string;
         started_at: string;
         finished_at: string | null;
+        duration_seconds?: number | null;
         products_collected: number;
+        products_examined?: number | null;
+        prices_detected?: number | null;
+        price_changes?: number | null;
+        prices_unchanged?: number | null;
+        rejected_count?: number | null;
+        error_count?: number | null;
         errors: string | null;
       }[]
     >('/scraping/jobs', undefined, baseUrl);
@@ -463,11 +505,202 @@ export const intelligenceService = {
       id: j.id,
       source: j.source,
       status: j.status,
+      monitorStatus: j.monitor_status,
       startedAt: j.started_at,
       finishedAt: j.finished_at,
+      durationSeconds: j.duration_seconds ?? null,
       productsCollected: j.products_collected,
+      productsExamined: j.products_examined ?? null,
+      pricesDetected: j.prices_detected ?? null,
+      priceChanges: j.price_changes ?? null,
+      pricesUnchanged: j.prices_unchanged ?? null,
+      rejectedCount: j.rejected_count ?? null,
+      errorCount: j.error_count ?? null,
       errors: j.errors,
     }));
+  },
+
+  async getScrapingNextRuns(
+    baseUrl = DEFAULT_API_CONFIG.baseUrl
+  ): Promise<import('../types').ScrapingNextRunItem[]> {
+    const rows = await apiRequest<
+      {
+        source: string;
+        enabled: boolean;
+        monitor_status: string;
+        interval_seconds: number;
+        timezone: string;
+        next_run_at: string | null;
+        last_run_at: string | null;
+        reason?: string | null;
+      }[]
+    >('/scraping/next-runs', undefined, baseUrl);
+
+    return rows.map((r) => ({
+      source: r.source,
+      enabled: r.enabled,
+      monitorStatus: r.monitor_status,
+      intervalSeconds: r.interval_seconds,
+      timezone: r.timezone,
+      nextRunAt: r.next_run_at,
+      lastRunAt: r.last_run_at,
+      reason: r.reason ?? null,
+    }));
+  },
+
+  async getDashboardRefreshStatus(
+    baseUrl = DEFAULT_API_CONFIG.baseUrl
+  ): Promise<import('../types').DashboardRefreshStatus> {
+    const r = await apiRequest<{
+      server_time: string;
+      scheduler_running: boolean;
+      scrape_interval_seconds: number;
+      recommended_poll_seconds: number;
+      last_collection_at: string | null;
+      last_price_change_at: string | null;
+      next_scheduled_run_at: string | null;
+      active_sources_count: number;
+      unavailable_sources_count: number;
+      blocked_sources_count: number;
+      disabled_sources_count: number;
+      products_verified_count: number;
+      prices_changed_count: number;
+      prices_unchanged_count: number;
+      collection_errors_count: number;
+      rejected_records_count: number;
+      stale_observations_count: number;
+      stale_threshold_hours: number;
+      sources: {
+        id: string;
+        name: string;
+        platform: string;
+        base_url: string;
+        automation_policy: string;
+        scraper_mode: string;
+        is_executable: boolean;
+        enabled?: boolean;
+        connection_status: string;
+        monitor_status?: string;
+        interval_seconds?: number;
+        last_collected_at: string | null;
+        last_checked_at?: string | null;
+        last_changed_at?: string | null;
+        next_run_at?: string | null;
+        stale?: boolean;
+        data_age_seconds?: number | null;
+        products_scraped: number;
+        products_examined?: number;
+        prices_changed?: number;
+        prices_unchanged?: number;
+        rejected_count?: number;
+        error_count?: number;
+        duration_seconds?: number | null;
+        last_job_status: string | null;
+        notes: string;
+      }[];
+    }>('/dashboard/refresh-status', undefined, baseUrl);
+
+    return {
+      serverTime: r.server_time,
+      schedulerRunning: r.scheduler_running,
+      scrapeIntervalSeconds: r.scrape_interval_seconds,
+      recommendedPollSeconds: r.recommended_poll_seconds,
+      lastCollectionAt: r.last_collection_at,
+      lastPriceChangeAt: r.last_price_change_at,
+      nextScheduledRunAt: r.next_scheduled_run_at,
+      activeSourcesCount: r.active_sources_count,
+      unavailableSourcesCount: r.unavailable_sources_count,
+      blockedSourcesCount: r.blocked_sources_count,
+      disabledSourcesCount: r.disabled_sources_count,
+      productsVerifiedCount: r.products_verified_count,
+      pricesChangedCount: r.prices_changed_count,
+      pricesUnchangedCount: r.prices_unchanged_count,
+      collectionErrorsCount: r.collection_errors_count,
+      rejectedRecordsCount: r.rejected_records_count,
+      staleObservationsCount: r.stale_observations_count,
+      staleThresholdHours: r.stale_threshold_hours,
+      sources: (r.sources ?? []).map((s) => ({
+        id: s.id,
+        name: s.name,
+        platform: s.platform,
+        baseUrl: s.base_url,
+        automationPolicy: s.automation_policy,
+        scraperMode: s.scraper_mode,
+        isExecutable: s.is_executable,
+        enabled: s.enabled,
+        connectionStatus: s.connection_status,
+        monitorStatus: s.monitor_status,
+        intervalSeconds: s.interval_seconds,
+        lastCollectedAt: s.last_collected_at,
+        lastCheckedAt: s.last_checked_at ?? s.last_collected_at,
+        lastChangedAt: s.last_changed_at ?? null,
+        nextRunAt: s.next_run_at ?? null,
+        stale: s.stale ?? false,
+        dataAgeSeconds: s.data_age_seconds ?? null,
+        productsScraped: s.products_scraped,
+        productsExamined: s.products_examined ?? s.products_scraped,
+        pricesChanged: s.prices_changed ?? 0,
+        pricesUnchanged: s.prices_unchanged ?? 0,
+        rejectedCount: s.rejected_count ?? 0,
+        errorCount: s.error_count ?? 0,
+        durationSeconds: s.duration_seconds ?? null,
+        lastJobStatus: s.last_job_status,
+        notes: s.notes,
+      })),
+    };
+  },
+
+  async getLatestPrice(
+    productId: string | number,
+    baseUrl = DEFAULT_API_CONFIG.baseUrl
+  ): Promise<import('../types').LatestPriceInfo> {
+    const r = await apiRequest<{
+      product_id: number;
+      product_name: string;
+      model_ref: string;
+      seller_id: number | null;
+      seller_name: string | null;
+      platform: string | null;
+      current_price: number | null;
+      previous_price: number | null;
+      variation_amount: number | null;
+      variation_pct: number | null;
+      currency: string | null;
+      availability: string;
+      source: string;
+      source_url: string | null;
+      verification_status: string;
+      price_observed_at: string | null;
+      last_checked_at: string | null;
+      last_changed_at: string | null;
+      is_stale: boolean;
+      data_age_seconds: number | null;
+      observations_count: number;
+    }>(`/products/${encodeURIComponent(String(productId))}/latest-price`, undefined, baseUrl);
+
+    return {
+      productId: r.product_id,
+      productName: r.product_name,
+      modelRef: r.model_ref,
+      sellerId: r.seller_id,
+      sellerName: r.seller_name,
+      platform: r.platform,
+      currentPrice: r.current_price,
+      previousPrice: r.previous_price,
+      variationAmount: r.variation_amount,
+      variationPct: r.variation_pct,
+      currency: r.currency,
+      availability: r.availability,
+      source: r.source,
+      sourceUrl: r.source_url,
+      verificationStatus: r.verification_status,
+      priceObservedAt: r.price_observed_at,
+      lastCheckedAt: r.last_checked_at,
+      lastChangedAt: r.last_changed_at,
+      isStale: r.is_stale,
+      dataAgeSeconds: r.data_age_seconds,
+      observationsCount: r.observations_count,
+    };
   },
 
   async triggerLiveScrapingJob(
@@ -509,10 +742,11 @@ export const intelligenceService = {
   },
 
   async getMarketTrends(
-    baseUrl = DEFAULT_API_CONFIG.baseUrl
+    baseUrl = DEFAULT_API_CONFIG.baseUrl,
+    period: DateRangeOption | 'all' = 'all'
   ): Promise<import('../types').MarketTrendsLiveResponse> {
     return apiRequest<import('../types').MarketTrendsLiveResponse>(
-      '/statistics/market-trends',
+      `/statistics/market-trends?period=${encodeURIComponent(period)}`,
       undefined,
       baseUrl
     );

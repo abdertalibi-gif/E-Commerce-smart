@@ -10,6 +10,7 @@ import requests
 
 from app.scrapers.base_scraper import (
     BaseScraper,
+    RateLimitedError,
     ScrapedProduct,
     ScrapedReview,
     ScrapeResult,
@@ -64,7 +65,7 @@ class JumiaScraper(BaseScraper):
             if not combined:
                 continue
 
-            date_val = self.utc_now()
+            date_val: Optional[datetime] = None
             author: Optional[str] = None
             for sp in art.select("span"):
                 txt = sp.get_text(" ", strip=True)
@@ -74,9 +75,13 @@ class JumiaScraper(BaseScraper):
                             tzinfo=timezone.utc
                         )
                     except ValueError:
-                        pass
+                        date_val = None
                 elif txt.lower().startswith("par "):
                     author = txt[4:].strip() or None
+
+            if date_val is None:
+                # Ne pas inventer la date du jour si la source ne fournit pas une date d'avis valide
+                continue
 
             verified = "achat vérifié" in art.get_text(" ", strip=True).lower()
             reviews.append(
@@ -125,26 +130,34 @@ class JumiaScraper(BaseScraper):
                 continue
             product_url = urljoin(website_url, href)
 
-            raw_sku = (
+            platform_sku = (
                 article.get("data-id")
                 or (link_el.get("data-gtm-id") if link_el else None)
                 or (link_el.get("data-id") if link_el else None)
-                or re.sub(r"[^A-Z0-9]", "", title.upper())[:14]
             )
+            raw_sku = platform_sku or re.sub(r"[^A-Z0-9]", "", title.upper())[:14]
             sku = str(raw_sku).strip()
 
             brand_raw = (
                 (link_el.get("data-gtm-brand") if link_el else None)
-                or (title.split()[0] if title.split() else "Non spécifiée")
+                or "Non spécifiée"
             )
             cat_raw = (
                 (link_el.get("data-gtm-category") if link_el else None)
-                or "Électronique"
+                or "Non spécifiée"
             )
-            category_clean = str(cat_raw).split("/")[0].strip() or "Électronique"
+            category_clean = str(cat_raw).split("/")[0].strip() or "Non spécifiée"
+
+            card_txt = article.get_text(" ", strip=True).lower()
+            if any(k in card_txt for k in ("épuisé", "rupture", "out of stock", "indisponible")):
+                availability = "out_of_stock"
+            elif "en stock" in card_txt or "disponible" in card_txt:
+                availability = "in_stock"
+            else:
+                availability = "unverified"
 
             rv_cnt_el = article.select_one(".rv-cnt")
-            if rv_cnt_el:
+            if rv_cnt_el and platform_sku:
                 m_cnt = re.search(r"(\d+)", rv_cnt_el.get_text(strip=True))
                 if m_cnt:
                     review_counts_by_sku[sku] = int(m_cnt.group(1))
@@ -160,7 +173,7 @@ class JumiaScraper(BaseScraper):
                 platform="Jumia",
                 website_url=website_url,
                 source_url=product_url,
-                availability="in_stock",
+                availability=availability,
                 verification_status="verified",
                 collected_at=self.utc_now(),
                 image_url=str(img_el.get("data-src") or img_el.get("src"))
@@ -189,9 +202,15 @@ class JumiaScraper(BaseScraper):
             return ScrapeResult(source=self.source_name, status="failed", errors=[str(exc)])
 
         if not self.is_allowed_by_robots(url):
-            msg = f"Collecte Jumia bloquée par robots.txt pour {url}."
+            deny_status = self._robots_denial_status()
+            msg = f"Collecte Jumia refusée ({deny_status}) par robots.txt pour {url}."
             logger.info(msg)
-            return ScrapeResult(source=self.source_name, status="blocked_policy", errors=[msg])
+            return ScrapeResult(
+                source=self.source_name,
+                status=deny_status,
+                errors=[msg],
+                http_status=self._last_robots_status,
+            )
 
         collected: List[ScrapedProduct] = []
         errors: List[str] = []
@@ -202,6 +221,9 @@ class JumiaScraper(BaseScraper):
         for _ in range(max_pages):
             if not current_url:
                 break
+            if not self.is_allowed_by_robots(current_url):
+                errors.append(f"Pagination bloquée par robots.txt pour {current_url}.")
+                break
             try:
                 html = self.fetch_html(current_url)
                 pages_visited += 1
@@ -211,23 +233,41 @@ class JumiaScraper(BaseScraper):
                 collected.extend(page_items)
                 review_counts_all.update(rev_counts)
                 current_url = urljoin("https://www.jumia.ma", next_url) if next_url else None
-            except PermissionError as exc:
+            except RateLimitedError as exc:
                 errors.append(str(exc))
+                deduped_partial = self.deduplicate_products(collected)
                 return ScrapeResult(
                     source=self.source_name,
-                    status="blocked_policy",
-                    products=self.deduplicate_products(collected),
+                    status="partial_success" if deduped_partial else "rate_limited",
+                    products=deduped_partial,
                     errors=errors,
                     pages_visited=pages_visited,
+                    examined_count=len(deduped_partial),
+                    http_status=429,
+                )
+            except PermissionError as exc:
+                errors.append(str(exc))
+                deduped_partial = self.deduplicate_products(collected)
+                return ScrapeResult(
+                    source=self.source_name,
+                    status="partial_success" if deduped_partial else "blocked_policy",
+                    products=deduped_partial,
+                    errors=errors,
+                    pages_visited=pages_visited,
+                    examined_count=len(deduped_partial),
+                    http_status=self._last_http_status,
                 )
             except requests.RequestException as exc:
                 errors.append(f"Source Jumia indisponible: {exc}")
+                deduped_partial = self.deduplicate_products(collected)
                 return ScrapeResult(
                     source=self.source_name,
-                    status="completed" if collected else "source_unavailable",
-                    products=self.deduplicate_products(collected),
+                    status="partial_success" if deduped_partial else "source_unavailable",
+                    products=deduped_partial,
                     errors=errors,
                     pages_visited=pages_visited,
+                    examined_count=len(deduped_partial),
+                    http_status=self._last_http_status,
                 )
 
         deduped = self.deduplicate_products(collected)
@@ -248,14 +288,42 @@ class JumiaScraper(BaseScraper):
                     rev_html = self.fetch_html(rev_url)
                     prod.reviews = self.parse_reviews_html(rev_html, review_page_url=rev_url)
                     fetched_rev_products += 1
-                except (PermissionError, requests.RequestException) as exc:
+                except RateLimitedError as exc:
+                    errors.append(str(exc))
+                    return ScrapeResult(
+                        source=self.source_name,
+                        status="partial_success",
+                        products=deduped,
+                        errors=errors,
+                        pages_visited=pages_visited,
+                        examined_count=len(deduped),
+                        http_status=429,
+                    )
+                except PermissionError as exc:
+                    errors.append(str(exc))
+                    return ScrapeResult(
+                        source=self.source_name,
+                        status="partial_success" if deduped else "blocked_policy",
+                        products=deduped,
+                        errors=errors,
+                        pages_visited=pages_visited,
+                        examined_count=len(deduped),
+                        http_status=self._last_http_status,
+                    )
+                except requests.RequestException as exc:
                     logger.warning("Avis non récupérés pour %s: %s", raw_sku, exc)
 
-        status = "completed" if deduped else ("source_unavailable" if errors else "completed")
+        status = (
+            "partial_success"
+            if (deduped and errors)
+            else ("completed" if deduped else ("source_unavailable" if errors else "completed"))
+        )
         return ScrapeResult(
             source=self.source_name,
             status=status,
             products=deduped,
             errors=errors,
             pages_visited=pages_visited,
+            examined_count=len(deduped),
+            http_status=self._last_http_status,
         )

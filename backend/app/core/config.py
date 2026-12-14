@@ -34,13 +34,65 @@ class Settings(BaseSettings):
     # HTTP payload size guard (2 MB default)
     max_request_body_bytes: int = 2_097_152
 
-    # APScheduler configuration
+    # Rate limiting for expensive POST endpoints (disabled automatically in test mode)
+    rate_limit_enabled: bool = True
+    rate_limit_window_sec: int = 60
+    rate_limit_max_requests: int = 30
+
+    # APScheduler & automated collection configuration
     scheduler_enabled: bool = True
-    scrape_interval_hours: int = 12
+    scrape_enabled: bool | None = None
+    scrape_interval_seconds: int = 300
+    scrape_interval_hours: int = 12  # legacy compatibility
+    scrape_timezone: str = "UTC"
+    stale_observation_hours: int = 24
+
+    # Per-source schedule policies
+    jumia_scrape_enabled: bool = True
+    jumia_scrape_interval_seconds: int | None = None
+    jumia_max_pages: int = 1
+
+    ultrapc_scrape_enabled: bool = True
+    ultrapc_scrape_interval_seconds: int | None = None
+    ultrapc_max_pages: int = 1
+
+    authorized_catalog_scrape_enabled: bool = True
+    authorized_catalog_scrape_interval_seconds: int = 900
+    authorized_catalog_max_pages: int = 1
+
+    amazon_scrape_enabled: bool = False
+    amazon_scrape_interval_seconds: int = 0
 
     # Ethical scraping parameters
     scraper_request_timeout_sec: float = 12.0
     scraper_min_delay_sec: float = 2.5
+    scraper_max_retries: int = 2
+
+    @property
+    def effective_scrape_enabled(self) -> bool:
+        if self.scrape_enabled is not None:
+            return bool(self.scrape_enabled)
+        return bool(self.scheduler_enabled)
+
+    def get_source_schedule(self, source: str) -> tuple[bool, int, int]:
+        """Retourne `(enabled, interval_seconds, max_pages)` selon la politique de la source."""
+        default_sec = max(60, int(self.scrape_interval_seconds))
+        if source == "jumia":
+            sec = int(self.jumia_scrape_interval_seconds or default_sec)
+            return self.jumia_scrape_enabled, max(60, sec), max(1, min(5, self.jumia_max_pages))
+        if source == "ultrapc":
+            sec = int(self.ultrapc_scrape_interval_seconds or default_sec)
+            return self.ultrapc_scrape_enabled, max(60, sec), max(1, min(5, self.ultrapc_max_pages))
+        if source == "authorized_catalog":
+            sec = int(self.authorized_catalog_scrape_interval_seconds or max(300, default_sec))
+            return (
+                self.authorized_catalog_scrape_enabled,
+                max(60, sec),
+                max(1, min(5, self.authorized_catalog_max_pages)),
+            )
+        if source == "amazon":
+            return False, max(0, int(self.amazon_scrape_interval_seconds)), 1
+        return False, default_sec, 1
 
     @property
     def cors_origins_list(self) -> List[str]:
@@ -64,6 +116,10 @@ class Settings(BaseSettings):
             if "*" in self.cors_origins_list:
                 raise ValueError(
                     "Wildcard CORS ('*') is forbidden in production. Configure explicit origins."
+                )
+            if len(self.scraper_api_key.strip()) < 16:
+                raise ValueError(
+                    "SCRAPER_API_KEY (min 16 characters) is required in production."
                 )
 
         # SQLite is only allowed inside the isolated test suite.

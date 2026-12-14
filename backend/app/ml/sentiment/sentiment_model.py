@@ -54,7 +54,28 @@ def predict_sentiment(
             "sentiment": None,
             "confidence": None,
             "language": lang,
+            "detected_language": lang,
             "message": "Le modèle NLP n'est pas encore entraîné sur des avis réels.",
+        }
+
+    if lang in ("darija", "ar"):
+        return {
+            "status": "unsupported_language",
+            "sentiment": None,
+            "confidence": None,
+            "probabilities": {},
+            "language": lang,
+            "detected_language": lang,
+            "cleaned_text": cleaned,
+            "model_source": os.path.basename(m_path),
+            "warning": (
+                "Langue détectée (arabe/Darija) non couverte sémantiquement par le modèle TF-IDF FR/EN : "
+                "prédiction volontairement abstenue."
+            ),
+            "message": (
+                "Analyse impossible avec fiabilité : le texte est en arabe ou Darija et aucun corpus "
+                "d'entraînement validé dans cette langue n'est disponible."
+            ),
         }
 
     clf = joblib.load(m_path)
@@ -70,17 +91,14 @@ def predict_sentiment(
         for cls, prob in zip(clf.classes_, probs)
     }
 
-    warning: Optional[str] = None
-    if lang in ("darija", "ar"):
-        warning = (
-            "Langue détectée (arabe/Darija) non couverte sémantiquement par le modèle TF-IDF FR/EN."
-        )
-
     return {
         "status": "success",
         "sentiment": pred,
         "confidence": confidence,
         "probabilities": class_probs,
         "language": lang,
-        "warning": warning,
+        "detected_language": lang,
+        "cleaned_text": cleaned,
+        "model_source": os.path.basename(m_path),
+        "warning": None,
     }
