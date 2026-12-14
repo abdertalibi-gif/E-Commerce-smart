@@ -68,6 +68,21 @@ class Settings(BaseSettings):
     scraper_min_delay_sec: float = 2.5
     scraper_max_retries: int = 2
 
+    # Global per-job deadline (independent from the per-HTTP-request timeout).
+    # A deadline is enforced cooperatively: the watchdog only *requests* cancellation,
+    # never releases a lock that a live worker thread may still be using.
+    scraper_job_timeout_sec: float = 600.0
+    scraper_watchdog_interval_sec: float = 15.0
+    scraper_heartbeat_stale_sec: float = 120.0
+
+    # Progressive catalogue coverage. Disabled by default: turning it on increases
+    # the number of requests, so it must stay an explicit, per-source decision.
+    scraper_page_rotation_enabled: bool = False
+
+    # Books to Scrape does not require JavaScript. Playwright is only activated when
+    # this flag is explicitly set AND the Playwright code path is really executed.
+    scraper_use_playwright: bool = False
+
     @property
     def effective_scrape_enabled(self) -> bool:
         if self.scrape_enabled is not None:

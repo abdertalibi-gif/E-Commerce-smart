@@ -67,9 +67,16 @@ def upsert_product(
     source: str = "manual",
     source_url: Optional[str] = None,
 ) -> Product:
-    product = db.execute(
-        select(Product).where(Product.model_ref == model_ref)
-    ).scalar_one_or_none()
+    # Identité stable en priorité : une même ressource d'une même source ne doit
+    # plus créer un nouveau produit lorsque le model_ref dérivé du HTML change.
+    from app.services import identity_service
+
+    external_id = model_ref.split("-", 1)[-1] if "-" in model_ref else None
+    product = identity_service.find_product_by_identity(db, source, source_url, external_id)
+    if product is None:
+        product = db.execute(
+            select(Product).where(Product.model_ref == model_ref)
+        ).scalar_one_or_none()
     if product:
         was_manual = product.source == "manual"
         if description and not product.description:
@@ -81,6 +88,7 @@ def upsert_product(
         if source_url and (not product.source_url or was_manual):
             product.source_url = source_url
         db.flush()
+        identity_service.register_identity(db, product.id, source, source_url, external_id)
         return product
 
     cat = get_or_create_category(db, category)
@@ -97,6 +105,7 @@ def upsert_product(
     )
     db.add(product)
     db.flush()
+    identity_service.register_identity(db, product.id, source, source_url, external_id)
     return product
 
 

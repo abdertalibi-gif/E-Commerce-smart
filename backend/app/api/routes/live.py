@@ -68,6 +68,21 @@ def _table_signature(
     return signature
 
 
+def _job_lifecycle_signature(db: Session) -> Dict[str, Any]:
+    """La fin d'un job et son statut doivent rafraîchir l'interface, pas seulement son début."""
+
+    from sqlalchemy import func
+
+    rows = db.execute(
+        select(ScrapingJob.status, func.count(ScrapingJob.id)).group_by(ScrapingJob.status)
+    ).all()
+    finished = db.execute(select(func.max(ScrapingJob.finished_at))).scalar_one_or_none()
+    return {
+        "statuses": {str(status): int(count or 0) for status, count in rows},
+        "max_finished_at": finished.isoformat() if finished is not None else None,
+    }
+
+
 @router.get("/version")
 def get_live_version(db: Session = Depends(get_db)) -> Dict[str, Any]:
     """
@@ -82,6 +97,7 @@ def get_live_version(db: Session = Depends(get_db)) -> Dict[str, Any]:
         key: _table_signature(db, model, timestamp_column)
         for key, model, timestamp_column in _TRACKED_TABLES
     }
+    signature["job_lifecycle"] = _job_lifecycle_signature(db)
     serialized = json.dumps(signature, sort_keys=True, separators=(",", ":"), default=str)
     fingerprint = hashlib.sha256(serialized.encode("utf-8")).hexdigest()[:16]
 

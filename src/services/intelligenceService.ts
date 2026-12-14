@@ -557,6 +557,8 @@ export const intelligenceService = {
       scrape_interval_seconds: number;
       recommended_poll_seconds: number;
       last_collection_at: string | null;
+      last_successful_collection_at?: string | null;
+      last_job_finished_at?: string | null;
       last_price_change_at: string | null;
       next_scheduled_run_at: string | null;
       active_sources_count: number;
@@ -569,7 +571,10 @@ export const intelligenceService = {
       collection_errors_count: number;
       rejected_records_count: number;
       stale_observations_count: number;
+      stale_products_count?: number;
       stale_threshold_hours: number;
+      verification_persistence_enabled?: boolean;
+      watchdog_running?: boolean;
       sources: {
         id: string;
         name: string;
@@ -596,6 +601,11 @@ export const intelligenceService = {
         error_count?: number;
         duration_seconds?: number | null;
         last_job_status: string | null;
+        last_started_at?: string | null;
+        last_finished_at?: string | null;
+        last_success_at?: string | null;
+        active_job_id?: number | null;
+        heartbeat_at?: string | null;
         notes: string;
       }[];
     }>('/dashboard/refresh-status', undefined, baseUrl);
@@ -606,6 +616,8 @@ export const intelligenceService = {
       scrapeIntervalSeconds: r.scrape_interval_seconds,
       recommendedPollSeconds: r.recommended_poll_seconds,
       lastCollectionAt: r.last_collection_at,
+      lastSuccessfulCollectionAt: r.last_successful_collection_at ?? null,
+      lastJobFinishedAt: r.last_job_finished_at ?? null,
       lastPriceChangeAt: r.last_price_change_at,
       nextScheduledRunAt: r.next_scheduled_run_at,
       activeSourcesCount: r.active_sources_count,
@@ -618,7 +630,10 @@ export const intelligenceService = {
       collectionErrorsCount: r.collection_errors_count,
       rejectedRecordsCount: r.rejected_records_count,
       staleObservationsCount: r.stale_observations_count,
+      staleProductsCount: r.stale_products_count ?? 0,
       staleThresholdHours: r.stale_threshold_hours,
+      verificationPersistenceEnabled: r.verification_persistence_enabled ?? false,
+      watchdogRunning: r.watchdog_running ?? false,
       sources: (r.sources ?? []).map((s) => ({
         id: s.id,
         name: s.name,
@@ -645,6 +660,11 @@ export const intelligenceService = {
         errorCount: s.error_count ?? 0,
         durationSeconds: s.duration_seconds ?? null,
         lastJobStatus: s.last_job_status,
+        lastStartedAt: s.last_started_at ?? null,
+        lastFinishedAt: s.last_finished_at ?? null,
+        lastSuccessAt: s.last_success_at ?? null,
+        activeJobId: s.active_job_id ?? null,
+        heartbeatAt: s.heartbeat_at ?? null,
         notes: s.notes,
       })),
     };

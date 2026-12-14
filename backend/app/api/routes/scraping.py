@@ -43,7 +43,11 @@ def get_scraping_status(db: Session = Depends(get_db)):
             1 for s in sources if s.monitor_status in ("ACTIVE", "SUCCESS", "RUNNING", "PARTIAL_SUCCESS")
         ),
         running_sources=sum(1 for s in sources if s.monitor_status == "RUNNING"),
-        unavailable_sources=sum(1 for s in sources if s.monitor_status in ("ERROR", "RATE_LIMITED")),
+        unavailable_sources=sum(
+            1
+            for s in sources
+            if s.monitor_status in ("ERROR", "RATE_LIMITED", "STALLED", "ORPHANED")
+        ),
         blocked_sources=sum(1 for s in sources if s.monitor_status == "BLOCKED"),
         disabled_sources=sum(1 for s in sources if s.monitor_status == "DISABLED"),
         last_cycle_at=max(last_dates) if last_dates else None,

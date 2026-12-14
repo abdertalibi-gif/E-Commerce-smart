@@ -30,6 +30,9 @@ function getMonitorBadgeClass(status?: string): string {
     case 'PARTIAL_SUCCESS':
     case 'RATE_LIMITED':
       return 'bg-[#F59E0B]/15 text-[#F59E0B] border-[#F59E0B]/30';
+    case 'STALLED':
+    case 'ORPHANED':
+      return 'bg-[#F97316]/15 text-[#F97316] border-[#F97316]/30';
     case 'BLOCKED':
     case 'ERROR':
       return 'bg-[#EF4444]/15 text-[#EF4444] border-[#EF4444]/30';

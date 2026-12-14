@@ -11,7 +11,14 @@ from typing import Any, Dict, Optional
 from app.core.config import get_settings
 
 _STATE_LOCK = threading.Lock()
-_DEFAULT_STATE_FILE = Path(tempfile.gettempdir()) / "smart_ecommerce_monitoring_state.json"
+# Les tests utilisent un fichier dédié : un serveur réel tournant sur la même
+# machine ne doit jamais écraser les métriques observées par la suite de tests.
+_STATE_FILE_NAME = (
+    "smart_ecommerce_monitoring_state_test.json"
+    if os.getenv("APP_ENV", "").strip().lower() == "test"
+    else "smart_ecommerce_monitoring_state.json"
+)
+_DEFAULT_STATE_FILE = Path(tempfile.gettempdir()) / _STATE_FILE_NAME
 
 _MEMORY_STATE: Dict[str, Any] = {
     "sources": {},

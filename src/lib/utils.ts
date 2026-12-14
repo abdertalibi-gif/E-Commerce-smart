@@ -61,13 +61,20 @@ export function formatPercent(value: number, withSign = true): string {
   return `${sign}${value.toFixed(1)}%`;
 }
 
+/**
+ * Les horodatages backend sont timezone-aware en UTC. Le fuseau est donc fixé
+ * explicitement afin que l'affichage ne dépende pas de la machine du client.
+ * Aucune compensation manuelle d'heure n'est appliquée ici.
+ */
 export function formatDateShort(isoDate: string, lang: 'fr' | 'en' = 'fr'): string {
   const d = new Date(isoDate);
-  return d.toLocaleDateString(lang === 'fr' ? 'fr-FR' : 'en-US', {
+  if (Number.isNaN(d.getTime())) return '—';
+  return `${d.toLocaleDateString(lang === 'fr' ? 'fr-FR' : 'en-US', {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
-  });
+    timeZone: 'UTC',
+  })} UTC`;
 }
 
 export function exportRowsToCsv(filename: string, headers: string[], rows: (string | number)[][]): void {

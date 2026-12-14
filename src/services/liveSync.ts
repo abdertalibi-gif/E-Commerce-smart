@@ -13,7 +13,7 @@ import { DEFAULT_API_CONFIG, normalizeBackendApiUrl } from './apiClient';
 export const LIVE_DATA_EVENT = 'sei:data-changed';
 export const LIVE_STATUS_EVENT = 'sei:live-status';
 
-export const DEFAULT_LIVE_POLL_INTERVAL_MS = 30000;
+export const DEFAULT_LIVE_POLL_INTERVAL_MS = 15000;
 export const LIVE_POLL_INTERVAL_MS = DEFAULT_LIVE_POLL_INTERVAL_MS;
 
 export interface LiveVersionResponse {
@@ -60,7 +60,7 @@ function resolvePreferences(): { baseUrl: string; pollMs: number } {
         : DEFAULT_API_CONFIG.baseUrl;
       const sec = Number(prefs.refreshIntervalSec);
       const pollMs =
-        Number.isFinite(sec) && sec >= 10 && sec <= 300
+        Number.isFinite(sec) && sec >= 5 && sec <= 60
           ? Math.round(sec * 1000)
           : activePollIntervalMs;
       return { baseUrl, pollMs };
@@ -154,7 +154,7 @@ function scheduleNext(): void {
 }
 
 export function setLivePollIntervalSeconds(seconds: number): void {
-  const clampedSec = Math.max(10, Math.min(300, Math.round(seconds || 30)));
+  const clampedSec = Math.max(5, Math.min(60, Math.round(seconds || 15)));
   activePollIntervalMs = clampedSec * 1000;
   if (started) {
     scheduleNext();

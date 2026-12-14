@@ -15,6 +15,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.schemas import ScrapingNextRunOut
+from app.services import job_runtime
 from app.services.scraping_service import (
     get_data_sources_status,
     recover_stale_running_jobs,
@@ -170,6 +171,7 @@ class ScrapingSchedulerManager:
 
         scheduler.start()
         self._scheduler = scheduler
+        job_runtime.start_watchdog(SessionLocal)
         logger.info(
             "APScheduler démarré (PID=%s, TZ=%s, sources=[%s]).",
             os.getpid(),
@@ -183,6 +185,7 @@ class ScrapingSchedulerManager:
             self._scheduler.shutdown(wait=False)
             logger.info("APScheduler arrêté proprement.")
         self._scheduler = None
+        job_runtime.stop_watchdog()
         self._release_process_lock()
 
     def get_next_runs_map(self) -> Dict[str, Optional[datetime]]:
@@ -215,6 +218,11 @@ class ScrapingSchedulerManager:
                 reason = "Source désactivée par configuration"
             elif not self.is_running:
                 reason = "Scheduler inactif dans ce processus"
+            elif (job_runtime.source_runtime_state(source) or {}).get("state") in (
+                "STALLED",
+                "ORPHANED",
+            ):
+                reason = "Job bloqué : redémarrage contrôlé nécessaire (aucune double collecte)"
 
             out.append(
                 ScrapingNextRunOut(

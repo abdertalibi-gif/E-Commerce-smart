@@ -196,7 +196,10 @@ def test_scraping_auth_and_job_execution(client_and_db, monkeypatch):
     )
     assert ok_resp.status_code == 201
     job = ok_resp.json()
-    assert job["status"] == "completed"
+    # Sans la table de vérification (migration non approuvée), la collecte ne
+    # peut pas être qualifiée de "completed" : elle est explicitement partielle.
+    assert job["status"] == "partial_success"
+    assert "migration additive" in (job.get("errors") or "")
     assert job["products_collected"] == 1
 
     sources = client.get("/api/v1/scraping/sources")

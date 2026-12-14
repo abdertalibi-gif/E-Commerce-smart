@@ -101,8 +101,13 @@ class UltraPCScraper(BaseScraper):
         )
         return self.deduplicate_products(items), next_url
 
-    def scrape(self, target_url: Optional[str] = None, max_pages: int = 1) -> ScrapeResult:
-        url = target_url or self.default_url
+    def scrape(
+        self,
+        target_url: Optional[str] = None,
+        max_pages: int = 1,
+        start_page: int = 1,
+    ) -> ScrapeResult:
+        url = self.page_url(target_url or self.default_url, max(1, start_page))
         try:
             self.validate_target_url(url)
         except ValueError as exc:

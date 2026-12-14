@@ -183,6 +183,11 @@ export interface LiveDataSourceItem {
   errorCount?: number;
   durationSeconds?: number | null;
   lastJobStatus: string | null;
+  lastStartedAt?: string | null;
+  lastFinishedAt?: string | null;
+  lastSuccessAt?: string | null;
+  activeJobId?: number | null;
+  heartbeatAt?: string | null;
   notes: string;
 }
 
@@ -203,6 +208,8 @@ export interface DashboardRefreshStatus {
   scrapeIntervalSeconds: number;
   recommendedPollSeconds: number;
   lastCollectionAt: string | null;
+  lastSuccessfulCollectionAt?: string | null;
+  lastJobFinishedAt?: string | null;
   lastPriceChangeAt: string | null;
   nextScheduledRunAt: string | null;
   activeSourcesCount: number;
@@ -215,7 +222,10 @@ export interface DashboardRefreshStatus {
   collectionErrorsCount: number;
   rejectedRecordsCount: number;
   staleObservationsCount: number;
+  staleProductsCount?: number;
   staleThresholdHours: number;
+  verificationPersistenceEnabled?: boolean;
+  watchdogRunning?: boolean;
   sources: LiveDataSourceItem[];
 }
 

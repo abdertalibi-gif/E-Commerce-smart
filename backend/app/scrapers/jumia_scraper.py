@@ -194,8 +194,9 @@ class JumiaScraper(BaseScraper):
         max_pages: int = 1,
         fetch_reviews: bool = True,
         max_review_products: int = 6,
+        start_page: int = 1,
     ) -> ScrapeResult:
-        url = target_url or self.default_url
+        url = self.page_url(target_url or self.default_url, max(1, start_page))
         try:
             self.validate_target_url(url)
         except ValueError as exc:

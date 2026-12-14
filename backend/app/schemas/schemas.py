@@ -339,6 +339,11 @@ class DataSourceStatusOut(BaseModel):
     error_count: int = 0
     duration_seconds: Optional[float] = None
     last_job_status: Optional[str] = None
+    last_started_at: Optional[datetime] = None
+    last_finished_at: Optional[datetime] = None
+    last_success_at: Optional[datetime] = None
+    active_job_id: Optional[int] = None
+    heartbeat_at: Optional[datetime] = None
     notes: str
 
 
@@ -373,8 +378,10 @@ class DashboardRefreshStatusOut(BaseModel):
     server_time: datetime
     scheduler_running: bool
     scrape_interval_seconds: int
-    recommended_poll_seconds: int = 30
+    recommended_poll_seconds: int = 15
     last_collection_at: Optional[datetime] = None
+    last_successful_collection_at: Optional[datetime] = None
+    last_job_finished_at: Optional[datetime] = None
     last_price_change_at: Optional[datetime] = None
     next_scheduled_run_at: Optional[datetime] = None
     active_sources_count: int
@@ -387,7 +394,10 @@ class DashboardRefreshStatusOut(BaseModel):
     collection_errors_count: int
     rejected_records_count: int
     stale_observations_count: int
+    stale_products_count: int = 0
     stale_threshold_hours: int
+    verification_persistence_enabled: bool = False
+    watchdog_running: bool = False
     sources: List[DataSourceStatusOut]
 
 

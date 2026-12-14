@@ -10,7 +10,8 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlunsplit
+import threading
 from urllib.robotparser import RobotFileParser
 
 import requests
@@ -72,6 +73,10 @@ class RateLimitedError(PermissionError):
         self.retry_after_sec = retry_after_sec
 
 
+class CancelledByWatchdog(RuntimeError):
+    """Annulation coopérative demandée par le watchdog (timeout global)."""
+
+
 class BaseScraper(ABC):
     """
     Classe abstraite modulaire pour tous les collecteurs e-commerce.
@@ -89,7 +94,9 @@ class BaseScraper(ABC):
         max_retries: int = 2,
         user_agent: str = "SmartEcommerceIntelligenceBot/1.0 (+https://github.com/abdertalibi-gif/E-Commerce-smart; contact: master-sdia@umi.ac.ma)",
         allow_localhost_for_tests: bool = False,
+        cancel_event: Optional[threading.Event] = None,
     ) -> None:
+        self.cancel_event = cancel_event
         self.timeout_sec = timeout_sec
         self.min_delay_sec = min_delay_sec
         self.max_retries = max(0, int(max_retries))
@@ -115,6 +122,26 @@ class BaseScraper(ABC):
                 "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.8",
             }
         )
+
+    def page_url(self, url: str, page_no: int) -> str:
+        """URL de la page `page_no` (rotation de couverture, requêtes inchangées par page)."""
+
+        if page_no <= 1:
+            return url
+        parts = urlsplit(url)
+        query = dict(parse_qsl(parts.query, keep_blank_values=True))
+        query["page"] = str(page_no)
+        return urlunsplit(
+            (parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment)
+        )
+
+    def raise_if_cancelled(self) -> None:
+        """Point d'annulation coopérative : aucun thread n'est tué, aucun verrou relâché."""
+
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            raise CancelledByWatchdog(
+                "Collecte annulée par le watchdog (timeout global ou heartbeat expiré)."
+            )
 
     @staticmethod
     def parse_price(raw_text: str) -> Optional[float]:
@@ -209,7 +236,9 @@ class BaseScraper(ABC):
         """Exécute GET sans redirection automatique pour valider chaque saut contre SSRF."""
         current_url = self.validate_target_url(url)
         for _ in range(max_redirects + 1):
+            self.raise_if_cancelled()
             resp = self.session.get(current_url, timeout=timeout, allow_redirects=False)
+            self.raise_if_cancelled()
             if resp.is_redirect or resp.status_code in (301, 302, 303, 307, 308):
                 location = resp.headers.get("Location")
                 if not location:
@@ -252,9 +281,16 @@ class BaseScraper(ABC):
         return "blocked_policy"
 
     def _respect_rate_limit(self) -> None:
+        self.raise_if_cancelled()
         elapsed = time.monotonic() - self._last_request_ts
         if elapsed < self.min_delay_sec and self._last_request_ts > 0:
-            time.sleep(self.min_delay_sec - elapsed)
+            wait_sec = self.min_delay_sec - elapsed
+            if self.cancel_event is not None:
+                # Attente interruptible : le watchdog peut demander l'arrêt pendant le délai.
+                if self.cancel_event.wait(wait_sec):
+                    self.raise_if_cancelled()
+            else:
+                time.sleep(wait_sec)
         self._last_request_ts = time.monotonic()
 
     def fetch_html(self, url: str) -> str:
@@ -288,6 +324,7 @@ class BaseScraper(ABC):
         """
         safe_url = self.validate_target_url(url)
         self._respect_rate_limit()
+        self.raise_if_cancelled()
         try:
             from playwright.sync_api import sync_playwright
         except ImportError as exc:

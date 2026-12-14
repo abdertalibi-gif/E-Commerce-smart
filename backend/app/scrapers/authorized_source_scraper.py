@@ -25,6 +25,15 @@ class AuthorizedSourceScraper(BaseScraper):
     allowed_domains = ("books.toscrape.com",)
     default_url = "https://books.toscrape.com/catalogue/page-1.html"
 
+    def page_url(self, url: str, page_no: int) -> str:
+        """Books to Scrape utilise des URLs `/catalogue/page-N.html`, pas un query string."""
+
+        if page_no <= 1:
+            return url
+        import re
+
+        return re.sub(r"page-\d+\.html$", f"page-{page_no}.html", url)
+
     def parse_books_html(
         self,
         html: str,
@@ -100,8 +109,9 @@ class AuthorizedSourceScraper(BaseScraper):
         target_url: Optional[str] = None,
         max_pages: int = 1,
         use_playwright: bool = False,
+        start_page: int = 1,
     ) -> ScrapeResult:
-        url = target_url or self.default_url
+        url = self.page_url(target_url or self.default_url, max(1, start_page))
         try:
             self.validate_target_url(url)
         except ValueError as exc:

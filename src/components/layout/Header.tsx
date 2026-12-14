@@ -69,11 +69,11 @@ export function Header({
   const liveTitle = live.online
     ? `Synchronisation automatique toutes les ${pollSec} s${
         live.lastSyncAt
-          ? ` · dernière synchro ${new Date(live.lastSyncAt).toLocaleTimeString()}`
+          ? ` · dernière synchro ${new Date(live.lastSyncAt).toLocaleTimeString('fr-FR', { timeZone: 'UTC' })} UTC`
           : ''
       }${
         live.lastChangeAt
-          ? ` · dernier changement ${new Date(live.lastChangeAt).toLocaleTimeString()}`
+          ? ` · dernier changement ${new Date(live.lastChangeAt).toLocaleTimeString('fr-FR', { timeZone: 'UTC' })} UTC`
           : ''
       }`
     : `Backend indisponible${live.error ? ` (${live.error})` : ''} — nouvelles tentatives automatiques`;
