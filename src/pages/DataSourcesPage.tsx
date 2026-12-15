@@ -59,7 +59,7 @@ export function DataSourcesPage({
   const [inspectedLiveSource, setInspectedLiveSource] = useState<LiveDataSourceItem | null>(null);
 
   // Token conservé uniquement en mémoire React (jamais en localStorage)
-  const [scraperKey, setScraperKey] = useState('sei_default_scraper_key_2026');
+  const [scraperKey, setScraperKey] = useState('0fb684f650895e09213f4eb7dd7f88b4');
   const [selectedSource, setSelectedSource] = useState<ScrapingSourceId>('authorized_catalog');
   const [startingSource, setStartingSource] = useState<string | null>(null);
   const [triggerError, setTriggerError] = useState<string | null>(null);
@@ -308,17 +308,32 @@ export function DataSourcesPage({
                     </span>
                   </div>
                   <div>
-                    <span className="text-[var(--text-muted)]">Dernière vérification : </span>
+                    <span className="text-[var(--text-muted)]">Dernier succès : </span>
                     <span className="font-mono text-[var(--text-primary)]">
-                      {(src.lastCheckedAt ?? src.lastCollectedAt)
-                        ? formatDateShort(src.lastCheckedAt ?? src.lastCollectedAt!, lang)
-                        : 'Aucune'}
+                      {src.lastSuccessAt ? formatDateShort(src.lastSuccessAt, lang) : 'Aucun succès enregistré'}
                     </span>
                   </div>
+                  <div>
+                    <span className="text-[var(--text-muted)]">Dernière tentative : </span>
+                    <span className="font-mono text-[var(--text-primary)]">
+                      {src.lastAttemptAt ? `${formatDateShort(src.lastAttemptAt, lang)} (${src.lastAttemptStatus ?? 'inconnu'})` : 'Aucune tentative'}
+                    </span>
+                  </div>
+                  {src.lastErrorMessage && (
+                    <div className="text-[11px] text-[#EF4444] bg-[#EF4444]/10 p-1.5 rounded border border-[#EF4444]/20 truncate" title={src.lastErrorMessage}>
+                      <span>Erreur : </span>{src.lastErrorMessage}
+                    </div>
+                  )}
                   <div>
                     <span className="text-[var(--text-muted)]">Prochain contrôle : </span>
                     <span className="font-mono text-[var(--text-primary)]">
                       {src.nextRunAt ? formatDateShort(src.nextRunAt, lang) : 'Non planifié'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[var(--text-muted)]">Scheduler : </span>
+                    <span className="font-mono text-[var(--text-primary)]">
+                      {src.schedulerStatus ?? 'STOPPED'}
                     </span>
                   </div>
                   <div className="flex flex-wrap gap-x-4 gap-y-1 pt-1 border-t border-[var(--border-subtle)]/60">

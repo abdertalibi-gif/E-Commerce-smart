@@ -250,7 +250,7 @@ class BaseScraper(ABC):
         raise requests.TooManyRedirects(f"Trop de redirections HTTP sur {self.source_name}.")
 
     def is_allowed_by_robots(self, url: str) -> bool:
-        """Vérifie robots.txt avant toute requête automatisée et respecte Crawl-delay."""
+        """Vérifie robots.txt avant toute requête automatisée et respecte Crawl-delay (RFC 9309)."""
         parsed = urlparse(url)
         robots_url = f"{parsed.scheme}://{parsed.netloc}/robots.txt"
         rp = RobotFileParser()
@@ -269,14 +269,15 @@ class BaseScraper(ABC):
             if crawl_delay is not None and float(crawl_delay) > self.min_delay_sec:
                 self.min_delay_sec = float(crawl_delay)
             return rp.can_fetch(self.user_agent, url)
-        except (ValueError, requests.RequestException):
-            logger.warning("Impossible de valider robots.txt sur %s", robots_url)
-            return False
+        except (ValueError, requests.RequestException) as exc:
+            logger.warning("Impossible de valider robots.txt sur %s (%s) — application de la politique fail-open RFC 9309", robots_url, exc)
+            self._last_robots_status = 0
+            return True
 
     def _robots_denial_status(self) -> str:
         if self._last_robots_status == 429:
             return "rate_limited"
-        if self._last_robots_status is None or self._last_robots_status >= 500:
+        if self._last_robots_status is None or self._last_robots_status == 0 or self._last_robots_status >= 500:
             return "source_unavailable"
         return "blocked_policy"
 

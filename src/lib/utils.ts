@@ -77,6 +77,25 @@ export function formatDateShort(isoDate: string, lang: 'fr' | 'en' = 'fr'): stri
   })} UTC`;
 }
 
+export function toIsoUtcString(value: unknown): string {
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) {
+      throw new Error('Invalid Date object');
+    }
+    return value.toISOString();
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const d = new Date(value);
+    if (!Number.isNaN(d.getTime())) {
+      return d.toISOString();
+    }
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return new Date(value).toISOString();
+  }
+  throw new Error(`Invalid timestamp value: ${value}`);
+}
+
 export function exportRowsToCsv(filename: string, headers: string[], rows: (string | number)[][]): void {
   const escape = (cell: string | number) => {
     const str = String(cell ?? '');

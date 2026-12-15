@@ -364,6 +364,11 @@ class DataSourceStatusOut(BaseModel):
     last_checked_at: Optional[datetime] = None
     last_changed_at: Optional[datetime] = None
     next_run_at: Optional[datetime] = None
+    last_attempt_at: Optional[datetime] = None
+    last_attempt_status: Optional[str] = None
+    last_error_code: Optional[str] = None
+    last_error_message: Optional[str] = None
+    scheduler_status: str = "STOPPED"
     stale: bool = False
     data_age_seconds: Optional[int] = None
     products_scraped: int
