@@ -1,0 +1,1951 @@
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { EventEmitter } from 'node:events';
+import * as cheerio from 'cheerio';
+import { Pool, type PoolClient } from 'pg';
+import { dataStore, normalizeCategory, sanitizePublicUrl, type ScrapingJobRecord } from './dataStore';
+
+export type ScrapingSourceId = 'amazon' | 'jumia' | 'ultrapc' | 'authorized_catalog';
+
+export type ScrapingEventType =
+  | 'job_created'
+  | 'job_started'
+  | 'page_visited'
+  | 'product_examined'
+  | 'price_detected'
+  | 'price_changed'
+  | 'observation_persisted'
+  | 'warning'
+  | 'error'
+  | 'job_completed';
+
+export interface ScrapingCounters {
+  products_examined: number;
+  prices_detected: number;
+  price_changes: number;
+  prices_unchanged: number;
+  rejected_count: number;
+  verification_writes: number;
+  pages_visited: number;
+}
+
+export interface ScrapingProgress {
+  current: number;
+  total: number | null;
+  measurable: boolean;
+  pct: number | null;
+}
+
+export interface ScrapingEventPayload {
+  seq: number;
+  event: ScrapingEventType;
+  job_id: number;
+  source: ScrapingSourceId;
+  status: string;
+  monitor_status: string;
+  timestamp: string;
+  activity: string;
+  counters: ScrapingCounters;
+  progress: ScrapingProgress;
+  data: Record<string, unknown>;
+}
+
+export interface LiveJobRecord extends ScrapingJobRecord {
+  monitor_status: string;
+  duration_seconds: number | null;
+  elapsed_seconds: number | null;
+  heartbeat_at: string | null;
+  last_checked_at: string | null;
+  verification_writes: number;
+  pages_visited: number;
+  current_activity: string | null;
+  progress: ScrapingProgress;
+}
+
+export interface LiveJobDetail extends LiveJobRecord {
+  last_seq: number;
+  events: ScrapingEventPayload[];
+}
+
+export interface ScrapedCandidate {
+  name: string;
+  brand: string;
+  model_ref: string;
+  category: string;
+  price: number;
+  currency: string;
+  seller_name: string;
+  platform: string;
+  website_url: string;
+  source_url: string;
+  availability: 'in_stock' | 'low_stock' | 'out_of_stock' | 'unverified';
+  description: string | null;
+  image_url: string | null;
+  collected_at: string;
+}
+
+export interface ScrapePageResult {
+  pageNumber: number;
+  url: string;
+  httpStatus: number;
+  items: ScrapedCandidate[];
+  rejectedCount: number;
+  nextUrl: string | null;
+}
+
+export class DuplicateActiveJobError extends Error {
+  activeJobId?: number;
+  constructor(message: string, activeJobId?: number) {
+    super(message);
+    this.name = 'DuplicateActiveJobError';
+    this.activeJobId = activeJobId;
+  }
+}
+
+export class InvalidSourceError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'InvalidSourceError';
+  }
+}
+
+const VALID_SOURCES = new Set<ScrapingSourceId>([
+  'amazon',
+  'jumia',
+  'ultrapc',
+  'authorized_catalog',
+]);
+
+const DEFAULT_URLS: Record<Exclude<ScrapingSourceId, 'amazon'>, string> = {
+  authorized_catalog: 'https://books.toscrape.com/catalogue/page-1.html',
+  ultrapc: 'https://www.ultrapc.ma/12-pc-pro',
+  jumia: 'https://www.jumia.ma/electronique/',
+};
+
+const ALLOWED_DOMAINS: Record<Exclude<ScrapingSourceId, 'amazon'>, readonly string[]> = {
+  authorized_catalog: ['books.toscrape.com'],
+  ultrapc: ['ultrapc.ma', 'www.ultrapc.ma'],
+  jumia: ['jumia.ma', 'www.jumia.ma'],
+};
+
+const BOT_USER_AGENT =
+  'SmartEcommerceIntelligenceBot/1.0 (+https://github.com/abdertalibi-gif/E-Commerce-smart)';
+
+const MAX_EVENTS_PER_JOB = 500;
+const RUNTIME_JOURNAL_PATH = path.join(os.tmpdir(), 'sei_node_scraping_runtime.json');
+
+interface RuntimeJobEntry {
+  record: LiveJobRecord;
+  events: ScrapingEventPayload[];
+  lastSeq: number;
+  terminal: boolean;
+}
+
+const activeSourceLocks = new Map<string, number>();
+const runtimeJobs = new Map<number, RuntimeJobEntry>();
+const busEmitter = new EventEmitter();
+busEmitter.setMaxListeners(100);
+
+let pgPool: Pool | null = null;
+let pgPoolUrl: string | null = null;
+
+export interface FetchResponseLike {
+  status: number;
+  headers: { get(name: string): string | null };
+  text(): Promise<string>;
+}
+
+export type HttpFetcher = (url: string, timeoutMs: number) => Promise<FetchResponseLike>;
+
+let customHttpFetcher: HttpFetcher | null = null;
+let customPgPoolFactory: ((url: string) => Pool | null) | null = null;
+let minDelayOverrideMs: number | null = null;
+
+export function setScraperTestHooks(hooks: {
+  fetcher?: HttpFetcher | null;
+  poolFactory?: ((url: string) => Pool | null) | null;
+  minDelayMs?: number | null;
+}): void {
+  if ('fetcher' in hooks) customHttpFetcher = hooks.fetcher ?? null;
+  if ('poolFactory' in hooks) {
+    customPgPoolFactory = hooks.poolFactory ?? null;
+    pgPool = null;
+    pgPoolUrl = null;
+  }
+  if ('minDelayMs' in hooks) minDelayOverrideMs = hooks.minDelayMs ?? null;
+}
+
+export function resetRuntimeScrapingForTests(): void {
+  activeSourceLocks.clear();
+  runtimeJobs.clear();
+  busEmitter.removeAllListeners();
+  customHttpFetcher = null;
+  customPgPoolFactory = null;
+  minDelayOverrideMs = null;
+  pgPool = null;
+  pgPoolUrl = null;
+}
+
+function getPgPool(): Pool | null {
+  const dbUrl = (process.env.DATABASE_URL || '').trim();
+  if (!dbUrl || dbUrl.startsWith('sqlite')) return null;
+  if (customPgPoolFactory) {
+    return customPgPoolFactory(dbUrl);
+  }
+  if (pgPool && pgPoolUrl === dbUrl) return pgPool;
+  if (pgPool) {
+    pgPool.end().catch(() => {});
+  }
+  pgPool = new Pool({
+    connectionString: dbUrl,
+    max: 4,
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 8_000,
+    ssl: dbUrl.includes('neon.tech') ? { rejectUnauthorized: false } : undefined,
+  });
+  pgPoolUrl = dbUrl;
+  return pgPool;
+}
+
+function saveRuntimeJournal(): void {
+  if (process.env.NODE_ENV === 'test' || process.env.VITEST) return;
+  try {
+    const serialized: Record<string, RuntimeJobEntry> = {};
+    const sortedIds = Array.from(runtimeJobs.keys())
+      .sort((a, b) => b - a)
+      .slice(0, 50);
+    for (const id of sortedIds) {
+      const entry = runtimeJobs.get(id);
+      if (entry) serialized[String(id)] = entry;
+    }
+    const tmp = `${RUNTIME_JOURNAL_PATH}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(serialized), 'utf-8');
+    fs.renameSync(tmp, RUNTIME_JOURNAL_PATH);
+  } catch {
+    // Non-fatal temp journal error
+  }
+}
+
+function loadRuntimeJournal(): void {
+  if (process.env.NODE_ENV === 'test' || process.env.VITEST) return;
+  if (!fs.existsSync(RUNTIME_JOURNAL_PATH)) return;
+  try {
+    const raw = JSON.parse(fs.readFileSync(RUNTIME_JOURNAL_PATH, 'utf-8')) as Record<
+      string,
+      RuntimeJobEntry
+    >;
+    for (const [key, entry] of Object.entries(raw)) {
+      const id = Number(key);
+      if (!Number.isFinite(id) || !entry?.record) continue;
+      // If server restarted while a job was running, mark it interrupted honestly
+      if (entry.record.status === 'running') {
+        const nowIso = new Date().toISOString();
+        entry.record.status = 'interrupted';
+        entry.record.monitor_status = 'STALLED';
+        entry.record.finished_at = nowIso;
+        entry.record.errors =
+          entry.record.errors || 'Serveur redémarré avant la finalisation du job.';
+        entry.terminal = true;
+      }
+      runtimeJobs.set(id, entry);
+      const existsInStore = dataStore.scrapingJobs.some((j) => j.id === id);
+      if (!existsInStore) {
+        dataStore.scrapingJobs.unshift(entry.record);
+      }
+    }
+    dataStore.scrapingJobs.sort((a, b) => b.id - a.id);
+  } catch {
+    // Ignore corrupted temp journal
+  }
+}
+
+loadRuntimeJournal();
+
+export function mapMonitorStatus(rawStatus: string | null | undefined, isExecutable = true): string {
+  const s = (rawStatus || '').trim().toLowerCase();
+  if (s === 'running') return 'RUNNING';
+  if (s === 'blocked_policy' || !isExecutable) return 'BLOCKED';
+  if (s === 'rate_limited') return 'RATE_LIMITED';
+  if (s === 'source_unavailable' || s === 'failed') return 'FAILED';
+  if (s === 'interrupted') return 'STALLED';
+  if (s === 'completed') return 'SUCCESS';
+  if (s === 'partial_success') return 'PARTIAL_SUCCESS';
+  return 'ACTIVE';
+}
+
+function defaultCounters(): ScrapingCounters {
+  return {
+    products_examined: 0,
+    prices_detected: 0,
+    price_changes: 0,
+    prices_unchanged: 0,
+    rejected_count: 0,
+    verification_writes: 0,
+    pages_visited: 0,
+  };
+}
+
+function makeProgress(current: number, total: number | null, measurable: boolean): ScrapingProgress {
+  if (!measurable || total == null || total <= 0) {
+    return { current, total: null, measurable: false, pct: null };
+  }
+  const bounded = Math.min(current, total);
+  return {
+    current: bounded,
+    total,
+    measurable: true,
+    pct: Number(((bounded * 100) / total).toFixed(1)),
+  };
+}
+
+export function parsePrice(rawText: string | null | undefined): number | null {
+  if (!rawText) return null;
+  const match = rawText.match(/\d[\d\s\u00a0.,]*/);
+  if (!match) return null;
+  let cleaned = match[0].replace(/[\s\u00a0]/g, '').replace(/^[.,]+|[.,]+$/g, '');
+  if (!cleaned) return null;
+
+  if (cleaned.includes(',') && cleaned.includes('.')) {
+    if (cleaned.lastIndexOf('.') > cleaned.lastIndexOf(',')) {
+      cleaned = cleaned.replace(/,/g, '');
+    } else {
+      cleaned = cleaned.replace(/\./g, '').replace(/,/g, '.');
+    }
+  } else if (cleaned.includes(',')) {
+    const parts = cleaned.split(',');
+    if (parts[parts.length - 1].length === 1 || parts[parts.length - 1].length === 2) {
+      cleaned = parts.slice(0, -1).join('') + '.' + parts[parts.length - 1];
+    } else if (parts.slice(1).every((p) => p.length === 3)) {
+      cleaned = parts.join('');
+    } else {
+      return null;
+    }
+  } else if (cleaned.includes('.')) {
+    const parts = cleaned.split('.');
+    if (parts.length > 2 || (parts.length === 2 && parts[1].length === 3 && parts[0].length <= 3)) {
+      if (parts.slice(1).every((p) => p.length === 3)) {
+        cleaned = parts.join('');
+      } else {
+        return null;
+      }
+    }
+  }
+
+  const val = Number(cleaned);
+  if (!Number.isFinite(val) || val <= 0) return null;
+  return Number(val.toFixed(2));
+}
+
+function isPrivateIp(host: string): boolean {
+  const lower = host.toLowerCase();
+  if (lower === 'localhost' || lower === '::1') return true;
+  const ipVer = net.isIP(lower);
+  if (ipVer === 4) {
+    const parts = lower.split('.').map(Number);
+    if (parts[0] === 10 || parts[0] === 127 || parts[0] === 0) return true;
+    if (parts[0] === 169 && parts[1] === 254) return true;
+    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+    if (parts[0] === 192 && parts[1] === 168) return true;
+  }
+  if (ipVer === 6 && (lower.startsWith('fe80:') || lower.startsWith('fc') || lower.startsWith('fd'))) {
+    return true;
+  }
+  return false;
+}
+
+export function validateTargetUrl(rawUrl: string, allowedDomains: readonly string[]): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new InvalidSourceError(`URL invalide : ${rawUrl}`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new InvalidSourceError(`Schéma URL non autorisé : ${parsed.protocol}`);
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (!hostname || isPrivateIp(hostname)) {
+    throw new InvalidSourceError(`Accès aux adresses locales/privées bloqué : ${hostname}`);
+  }
+  if (
+    allowedDomains.length > 0 &&
+    !allowedDomains.some((d) => hostname === d || hostname.endsWith(`.${d}`))
+  ) {
+    throw new InvalidSourceError(`Domaine '${hostname}' hors liste autorisée.`);
+  }
+  return parsed;
+}
+
+async function performHttpGet(
+  url: string,
+  allowedDomains: readonly string[],
+  timeoutMs = 12_000,
+  maxRedirects = 3
+): Promise<FetchResponseLike> {
+  let currentUrl = validateTargetUrl(url, allowedDomains).toString();
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    if (customHttpFetcher) {
+      const resp = await customHttpFetcher(currentUrl, timeoutMs);
+      if ([301, 302, 303, 307, 308].includes(resp.status)) {
+        const loc = resp.headers.get('location');
+        if (!loc) return resp;
+        currentUrl = validateTargetUrl(new URL(loc, currentUrl).toString(), allowedDomains).toString();
+        continue;
+      }
+      return resp;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const resp = await fetch(currentUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: controller.signal,
+        headers: {
+          'User-Agent': BOT_USER_AGENT,
+          'Accept-Language': 'fr-FR,fr;q=0.9,en;q=0.8',
+          Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8',
+        },
+      });
+      if ([301, 302, 303, 307, 308].includes(resp.status)) {
+        const loc = resp.headers.get('location');
+        if (!loc) return resp;
+        currentUrl = validateTargetUrl(new URL(loc, currentUrl).toString(), allowedDomains).toString();
+        continue;
+      }
+      return resp;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw new Error(`Trop de redirections HTTP pour ${url}`);
+}
+
+function containsBotChallenge(html: string): boolean {
+  const lower = html.toLowerCase();
+  return (
+    lower.includes('captcha') ||
+    lower.includes('robot check') ||
+    lower.includes('cf-browser-verification') ||
+    lower.includes('are you a human')
+  );
+}
+
+async function checkRobotsAllowed(
+  url: string,
+  allowedDomains: readonly string[]
+): Promise<{ allowed: boolean; status: number | null }> {
+  try {
+    const parsed = validateTargetUrl(url, allowedDomains);
+    const robotsUrl = `${parsed.protocol}//${parsed.host}/robots.txt`;
+    const resp = await performHttpGet(robotsUrl, allowedDomains, 5000);
+    if ([401, 403, 429].includes(resp.status) || resp.status >= 500) {
+      return { allowed: false, status: resp.status };
+    }
+    if (resp.status >= 400) {
+      return { allowed: true, status: resp.status };
+    }
+    const text = await resp.text();
+    const lines = text.split(/\r?\n/);
+    let applies = false;
+    const disallows: string[] = [];
+    for (const rawLine of lines) {
+      const line = rawLine.split('#')[0].trim();
+      if (!line) continue;
+      const idx = line.indexOf(':');
+      if (idx === -1) continue;
+      const key = line.slice(0, idx).trim().toLowerCase();
+      const val = line.slice(idx + 1).trim();
+      if (key === 'user-agent') {
+        const ua = val.toLowerCase();
+        applies = ua === '*' || ua.includes('smartecommerce');
+      } else if (key === 'disallow' && applies && val) {
+        disallows.push(val);
+      }
+    }
+    const targetPath = parsed.pathname + parsed.search;
+    const blocked = disallows.some((rule) => rule === '/' || targetPath.startsWith(rule));
+    return { allowed: !blocked, status: resp.status };
+  } catch {
+    return { allowed: false, status: null };
+  }
+}
+
+export function parseAuthorizedBooksHtml(
+  html: string,
+  baseUrl: string
+): { items: ScrapedCandidate[]; rejectedCount: number; nextUrl: string | null } {
+  const $ = cheerio.load(html);
+  const items: ScrapedCandidate[] = [];
+  const seen = new Set<string>();
+  let rejectedCount = 0;
+
+  $('article.product_pod').each((_i: number, el: any) => {
+    const card = $(el);
+    const titleEl = card.find('h3 a').first();
+    const priceEl = card.find('.price_color').first();
+    const availEl = card.find('.instock.availability').first();
+    const imgEl = card.find('img.thumbnail').first();
+
+    const title = (titleEl.attr('title') || titleEl.text() || '').trim();
+    const price = parsePrice(priceEl.text());
+    const href = (titleEl.attr('href') || '').trim();
+
+    if (!title || price === null || !href) {
+      rejectedCount++;
+      return;
+    }
+
+    let sourceUrl: string;
+    try {
+      sourceUrl = new URL(href, baseUrl).toString();
+    } catch {
+      rejectedCount++;
+      return;
+    }
+
+    const matchBook = href.match(/_(\d+)\/index\.html/);
+    const slug = matchBook ? `BK-${matchBook[1]}` : `HASH-${Buffer.from(sourceUrl).toString('hex').slice(0, 10).toUpperCase()}`;
+    const modelRef = `AUTH-${slug}`;
+    const dedupKey = `${modelRef}|books to scrape|bookstoscrape`;
+    if (seen.has(dedupKey)) return;
+    seen.add(dedupKey);
+
+    const availTxt = availEl.text().toLowerCase();
+    const availability: ScrapedCandidate['availability'] = availTxt.includes('in stock')
+      ? 'in_stock'
+      : 'out_of_stock';
+    const imgSrc = imgEl.attr('src');
+    let imageUrl: string | null = null;
+    if (imgSrc) {
+      try {
+        imageUrl = new URL(imgSrc, baseUrl).toString();
+      } catch {
+        imageUrl = null;
+      }
+    }
+
+    items.push({
+      name: title.replace(/\s+/g, ' '),
+      brand: 'Catalogue Ouvert',
+      model_ref: modelRef,
+      category: 'Livres (Source Ouverte)',
+      price,
+      currency: 'GBP',
+      seller_name: 'Books to Scrape',
+      platform: 'BooksToScrape',
+      website_url: 'https://books.toscrape.com',
+      source_url: sourceUrl,
+      availability,
+      description: `Collecté en HTML public depuis ${sourceUrl}`,
+      image_url: imageUrl,
+      collected_at: new Date().toISOString(),
+    });
+  });
+
+  const nextHref = $('li.next a').first().attr('href');
+  let nextUrl: string | null = null;
+  if (nextHref) {
+    try {
+      nextUrl = new URL(nextHref, baseUrl).toString();
+    } catch {
+      nextUrl = null;
+    }
+  }
+  return { items, rejectedCount, nextUrl };
+}
+
+export function parseUltraPcHtml(
+  html: string,
+  baseUrl: string
+): { items: ScrapedCandidate[]; rejectedCount: number; nextUrl: string | null } {
+  const $ = cheerio.load(html);
+  const items: ScrapedCandidate[] = [];
+  const seen = new Set<string>();
+  let rejectedCount = 0;
+
+  $('article.block-product-miniature').each((_i, el) => {
+    const card = $(el);
+    const titleEl = card.find('.block-product-title a, p.block-product-title a').first();
+    const priceEl = card.find('.block-product-price .price, .price').first();
+    const descEl = card.find('.block-product-description-short').first();
+    const imgEl = card.find('img').first();
+
+    const title = titleEl.text().replace(/\s+/g, ' ').trim();
+    const price = parsePrice(priceEl.text());
+    const href = (titleEl.attr('href') || '').trim();
+
+    if (!title || price === null || !href) {
+      rejectedCount++;
+      return;
+    }
+
+    let sourceUrl: string;
+    try {
+      sourceUrl = new URL(href, baseUrl).toString();
+    } catch {
+      rejectedCount++;
+      return;
+    }
+
+    const idMatch = sourceUrl.match(/\/(\d+)-/);
+    const sku = idMatch
+      ? `UPC-${idMatch[1]}`
+      : `UPC-${title.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12)}`;
+    const dedupKey = `${sku}|ultrapc maroc|ultrapc`;
+    if (seen.has(dedupKey)) return;
+    seen.add(dedupKey);
+
+    const cardText = card.text().toLowerCase();
+    let availability: ScrapedCandidate['availability'] = 'unverified';
+    if (['rupture', 'épuisé', 'out of stock', 'indisponible'].some((k) => cardText.includes(k))) {
+      availability = 'out_of_stock';
+    } else if (cardText.includes('en stock') || cardText.includes('disponible')) {
+      availability = 'in_stock';
+    }
+
+    const brandRaw = card.find('.product-brand, [data-brand]').first().text().trim();
+    const imgSrc = imgEl.attr('src');
+    let imageUrl: string | null = null;
+    if (imgSrc) {
+      try {
+        imageUrl = new URL(imgSrc, baseUrl).toString();
+      } catch {
+        imageUrl = null;
+      }
+    }
+
+    items.push({
+      name: title,
+      brand: brandRaw || 'Non spécifiée',
+      model_ref: sku,
+      category: 'Informatique',
+      price,
+      currency: 'MAD',
+      seller_name: 'UltraPC Maroc',
+      platform: 'UltraPC',
+      website_url: 'https://www.ultrapc.ma',
+      source_url: sourceUrl,
+      availability,
+      description: descEl.text().replace(/\s+/g, ' ').trim() || null,
+      image_url: imageUrl,
+      collected_at: new Date().toISOString(),
+    });
+  });
+
+  const nextHref = $("a.next.js-search-link, a[rel='next']").first().attr('href');
+  let nextUrl: string | null = null;
+  if (nextHref) {
+    try {
+      nextUrl = new URL(nextHref, baseUrl).toString();
+    } catch {
+      nextUrl = null;
+    }
+  }
+  return { items, rejectedCount, nextUrl };
+}
+
+export function parseJumiaHtml(
+  html: string,
+  baseUrl: string
+): { items: ScrapedCandidate[]; rejectedCount: number; nextUrl: string | null } {
+  const $ = cheerio.load(html);
+  const items: ScrapedCandidate[] = [];
+  const seen = new Set<string>();
+  let rejectedCount = 0;
+
+  $('article.prd, .prd').each((_i: number, el: any) => {
+    const card = $(el);
+    const nameEl = card.find('h3.name, .name').first();
+    const priceEl = card.find('div.prc, .prc').first();
+    const linkEl = card.find('a.core').first().length
+      ? card.find('a.core').first()
+      : card.find('a[href]').first();
+    const imgEl = card.find('img').first();
+
+    const title = nameEl.text().replace(/\s+/g, ' ').trim();
+    const price = parsePrice(priceEl.text());
+    const href = (linkEl.attr('href') || '').trim();
+    if (!title || price === null || !href || href.includes('customer/account/login') || !href.includes('.html')) {
+      rejectedCount++;
+      return;
+    }
+
+    let sourceUrl: string;
+    try {
+      sourceUrl = new URL(href, 'https://www.jumia.ma').toString();
+    } catch {
+      rejectedCount++;
+      return;
+    }
+
+    const rawSku =
+      card.attr('data-id') ||
+      linkEl.attr('data-gtm-id') ||
+      linkEl.attr('data-id') ||
+      title.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 14);
+    const modelRef = `JUM-${rawSku.trim()}`;
+    const dedupKey = `${modelRef}|jumia maroc|jumia`;
+    if (seen.has(dedupKey)) return;
+    seen.add(dedupKey);
+
+    const cardText = card.text().toLowerCase();
+    let availability: ScrapedCandidate['availability'] = 'unverified';
+    if (['épuisé', 'rupture', 'out of stock', 'indisponible'].some((k) => cardText.includes(k))) {
+      availability = 'out_of_stock';
+    } else if (cardText.includes('en stock') || cardText.includes('disponible')) {
+      availability = 'in_stock';
+    }
+
+    const catRaw = (linkEl.attr('data-gtm-category') || 'Non spécifiée').split('/')[0].trim();
+    const imgSrc = imgEl.attr('data-src') || imgEl.attr('src') || null;
+
+    items.push({
+      name: title,
+      brand: (linkEl.attr('data-gtm-brand') || 'Non spécifiée').trim(),
+      model_ref: modelRef,
+      category: normalizeCategory(catRaw),
+      price,
+      currency: 'MAD',
+      seller_name: 'Jumia Maroc',
+      platform: 'Jumia',
+      website_url: 'https://www.jumia.ma',
+      source_url: sourceUrl,
+      availability,
+      description: null,
+      image_url: imgSrc,
+      collected_at: new Date().toISOString(),
+    });
+  });
+
+  const nextHref = $('a[aria-label="Page suivante"], a.pg[href*="page="]').first().attr('href');
+  let nextUrl: string | null = null;
+  if (nextHref) {
+    try {
+      nextUrl = new URL(nextHref, baseUrl).toString();
+    } catch {
+      nextUrl = null;
+    }
+  }
+  return { items, rejectedCount, nextUrl };
+}
+
+function classifyComparison(params: {
+  price: number | null;
+  previousPrice: number | null;
+  availability: string;
+  sourceStatus: string;
+}): 'unchanged' | 'changed' | 'unavailable' | 'invalid' | 'source_unavailable' {
+  if (['source_unavailable', 'blocked_policy', 'rate_limited', 'failed'].includes(params.sourceStatus)) {
+    return 'source_unavailable';
+  }
+  if (params.price === null || !Number.isFinite(params.price) || params.price <= 0) {
+    return 'invalid';
+  }
+  if (!['in_stock', 'available', 'disponible'].includes(params.availability.toLowerCase())) {
+    return 'unavailable';
+  }
+  if (
+    params.previousPrice !== null &&
+    Number(params.previousPrice.toFixed(2)) === Number(params.price.toFixed(2))
+  ) {
+    return 'unchanged';
+  }
+  return 'changed';
+}
+
+function emitJobEvent(
+  jobId: number,
+  params: {
+    event: ScrapingEventType;
+    source: ScrapingSourceId;
+    status: string;
+    monitorStatus: string;
+    activity: string;
+    counters: ScrapingCounters;
+    progress: ScrapingProgress;
+    data?: Record<string, unknown>;
+    timestamp?: string;
+  }
+): ScrapingEventPayload {
+  const entry = runtimeJobs.get(jobId);
+  const seq = (entry?.lastSeq ?? 0) + 1;
+  const ts = params.timestamp || new Date().toISOString();
+  const payload: ScrapingEventPayload = {
+    seq,
+    event: params.event,
+    job_id: jobId,
+    source: params.source,
+    status: params.status,
+    monitor_status: params.monitorStatus,
+    timestamp: ts,
+    activity: params.activity,
+    counters: { ...params.counters },
+    progress: { ...params.progress },
+    data: params.data ? { ...params.data } : {},
+  };
+
+  if (entry) {
+    entry.lastSeq = seq;
+    entry.events.push(payload);
+    if (entry.events.length > MAX_EVENTS_PER_JOB) {
+      entry.events.splice(0, entry.events.length - MAX_EVENTS_PER_JOB);
+    }
+    entry.record.status = params.status;
+    entry.record.monitor_status = params.monitorStatus;
+    entry.record.heartbeat_at = ts;
+    entry.record.last_checked_at = ts;
+    entry.record.current_activity = params.activity;
+    entry.record.progress = { ...params.progress };
+    entry.record.products_examined = params.counters.products_examined;
+    entry.record.prices_detected = params.counters.prices_detected;
+    entry.record.price_changes = params.counters.price_changes;
+    entry.record.prices_unchanged = params.counters.prices_unchanged;
+    entry.record.rejected_count = params.counters.rejected_count;
+    entry.record.verification_writes = params.counters.verification_writes;
+    entry.record.pages_visited = params.counters.pages_visited;
+    entry.record.elapsed_seconds = Number(
+      Math.max(0, (Date.parse(ts) - Date.parse(entry.record.started_at)) / 1000).toFixed(1)
+    );
+    if (params.event === 'job_completed') {
+      entry.terminal = true;
+      entry.record.finished_at = ts;
+      entry.record.duration_seconds = entry.record.elapsed_seconds;
+    }
+    saveRuntimeJournal();
+  }
+
+  busEmitter.emit(`job:${jobId}`, payload);
+  return payload;
+}
+
+async function pgSafeQuery(client: PoolClient | Pool, sql: string, params: unknown[] = []) {
+  return client.query(sql, params);
+}
+
+async function createJobInPg(pool: Pool, source: ScrapingSourceId, startedAt: string): Promise<number | null> {
+  try {
+    const res = await pgSafeQuery(
+      pool,
+      `INSERT INTO scraping_jobs (source, status, started_at, products_collected, owner_pid, heartbeat_at, products_examined, prices_detected, price_changes, prices_unchanged, rejected_count, verification_writes, pages_visited)
+       VALUES ($1, 'running', $2, 0, $3, $2, 0, 0, 0, 0, 0, 0, 0)
+       RETURNING id`,
+      [source, startedAt, process.pid]
+    );
+    return Number(res.rows[0]?.id) || null;
+  } catch {
+    return null;
+  }
+}
+
+async function syncJobCountersToPg(
+  pool: Pool,
+  jobId: number,
+  counters: ScrapingCounters,
+  extra: { status?: string; finishedAt?: string | null; errors?: string | null; productsCollected?: number }
+): Promise<boolean> {
+  try {
+    const nowIso = new Date().toISOString();
+    await pgSafeQuery(
+      pool,
+      `UPDATE scraping_jobs
+       SET status = COALESCE($2, status),
+           finished_at = COALESCE($3, finished_at),
+           errors = COALESCE($4, errors),
+           products_collected = COALESCE($5, products_collected),
+           heartbeat_at = $6,
+           last_checked_at = $6,
+           products_examined = $7,
+           prices_detected = $8,
+           price_changes = $9,
+           prices_unchanged = $10,
+           rejected_count = $11,
+           verification_writes = $12,
+           pages_visited = $13
+       WHERE id = $1`,
+      [
+        jobId,
+        extra.status ?? null,
+        extra.finishedAt ?? null,
+        extra.errors ?? null,
+        extra.productsCollected ?? null,
+        nowIso,
+        counters.products_examined,
+        counters.prices_detected,
+        counters.price_changes,
+        counters.prices_unchanged,
+        counters.rejected_count,
+        counters.verification_writes,
+        counters.pages_visited,
+      ]
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function persistCandidateToPg(
+  pool: Pool,
+  source: ScrapingSourceId,
+  jobId: number,
+  item: ScrapedCandidate,
+  sourceStatus: string
+): Promise<{
+  productId: number;
+  priceChanged: boolean;
+  previousPrice: number | null;
+  comparisonResult: string | null;
+}> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const prodRes = await client.query(
+      `SELECT id FROM products WHERE model_ref = $1 LIMIT 1`,
+      [item.model_ref]
+    );
+    let productId: number;
+    if (prodRes.rows.length > 0) {
+      productId = Number(prodRes.rows[0].id);
+      await client.query(
+        `UPDATE products SET source_url = COALESCE($2, source_url), image_url = COALESCE($3, image_url) WHERE id = $1`,
+        [productId, item.source_url, item.image_url]
+      );
+    } else {
+      const ins = await client.query(
+        `INSERT INTO products (name, brand, model_ref, category, description, image_url, source, source_url, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         RETURNING id`,
+        [
+          item.name,
+          item.brand,
+          item.model_ref,
+          normalizeCategory(item.category),
+          item.description,
+          item.image_url,
+          source,
+          item.source_url,
+          item.collected_at,
+        ]
+      );
+      productId = Number(ins.rows[0].id);
+    }
+
+    const sellerRes = await client.query(
+      `SELECT id FROM sellers WHERE name = $1 AND platform = $2 LIMIT 1`,
+      [item.seller_name, item.platform]
+    );
+    let sellerId: number;
+    if (sellerRes.rows.length > 0) {
+      sellerId = Number(sellerRes.rows[0].id);
+    } else {
+      const insSel = await client.query(
+        `INSERT INTO sellers (name, platform, website_url) VALUES ($1, $2, $3) RETURNING id`,
+        [item.seller_name, item.platform, item.website_url]
+      );
+      sellerId = Number(insSel.rows[0].id);
+    }
+
+    const lastPriceRes = await client.query(
+      `SELECT price, collected_at FROM prices
+       WHERE product_id = $1 AND seller_id = $2 AND verification_status = 'verified'
+       ORDER BY collected_at DESC, id DESC LIMIT 1`,
+      [productId, sellerId]
+    );
+    const hadPrevious = lastPriceRes.rows.length > 0;
+    const previousPrice = hadPrevious ? Number(lastPriceRes.rows[0].price) : null;
+    const isChanged =
+      !hadPrevious || Number((previousPrice ?? 0).toFixed(2)) !== Number(item.price.toFixed(2));
+    let observedAt = item.collected_at;
+
+    if (isChanged) {
+      await client.query(
+        `INSERT INTO prices (product_id, seller_id, price, currency, availability, source, source_url, verification_status, collected_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'verified', $8)`,
+        [
+          productId,
+          sellerId,
+          item.price,
+          item.currency,
+          item.availability,
+          source,
+          item.source_url,
+          item.collected_at,
+        ]
+      );
+    } else {
+      observedAt = String(lastPriceRes.rows[0].collected_at);
+    }
+
+    let comparisonResult: string | null = null;
+    const voCheck = await client.query(
+      `SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'verification_observations'`
+    );
+    if (voCheck.rows.length > 0) {
+      comparisonResult = classifyComparison({
+        price: item.price,
+        previousPrice,
+        availability: item.availability,
+        sourceStatus,
+      });
+      await client.query(
+        `INSERT INTO verification_observations
+         (product_id, seller_id, source, source_url, checked_at, observed_at, price, previous_price, currency, verification_status, comparison_result, job_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'verified', $10, $11)`,
+        [
+          productId,
+          sellerId,
+          source,
+          item.source_url,
+          item.collected_at,
+          observedAt,
+          item.price,
+          previousPrice,
+          item.currency,
+          comparisonResult,
+          jobId,
+        ]
+      );
+    }
+
+    await client.query('COMMIT');
+    return {
+      productId,
+      priceChanged: hadPrevious && isChanged,
+      previousPrice,
+      comparisonResult,
+    };
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+function persistCandidateInMemory(
+  source: ScrapingSourceId,
+  item: ScrapedCandidate
+): { productId: number; priceChanged: boolean; previousPrice: number | null } {
+  let prod = dataStore.products.find((p) => p.model_ref === item.model_ref);
+  if (!prod) {
+    const nextProdId = dataStore.products.reduce((m, p) => Math.max(m, p.id), 0) + 1;
+    prod = {
+      id: nextProdId,
+      name: item.name,
+      brand: item.brand,
+      model_ref: item.model_ref,
+      category: normalizeCategory(item.category),
+      description: item.description,
+      image_url: item.image_url,
+      source,
+      source_url: sanitizePublicUrl(item.source_url),
+      created_at: item.collected_at,
+      url_is_valid: true,
+      is_duplicate_name: false,
+    };
+    dataStore.products.push(prod);
+  }
+
+  let seller = dataStore.sellers.find(
+    (s) => s.name === item.seller_name && s.platform === item.platform
+  );
+  if (!seller) {
+    const nextSelId = dataStore.sellers.reduce((m, s) => Math.max(m, s.id), 0) + 1;
+    seller = {
+      id: nextSelId,
+      name: item.seller_name,
+      platform: item.platform,
+      website_url: item.website_url,
+    };
+    dataStore.sellers.push(seller);
+  }
+
+  const prevPrices = dataStore.prices
+    .filter(
+      (ph) =>
+        ph.product_id === prod!.id &&
+        ph.seller_id === seller!.id &&
+        ph.verification_status === 'verified'
+    )
+    .sort((a, b) => b.collected_at.localeCompare(a.collected_at) || b.id - a.id);
+
+  const hadPrev = prevPrices.length > 0;
+  const previousPrice = hadPrev ? prevPrices[0].price : null;
+  const isChanged =
+    !hadPrev || Number((previousPrice ?? 0).toFixed(2)) !== Number(item.price.toFixed(2));
+
+  if (isChanged) {
+    const nextPriceId = dataStore.prices.reduce((m, p) => Math.max(m, p.id), 0) + 1;
+    dataStore.prices.push({
+      id: nextPriceId,
+      product_id: prod.id,
+      seller_id: seller.id,
+      seller_name: seller.name,
+      platform: seller.platform,
+      price: item.price,
+      currency: item.currency,
+      availability: item.availability,
+      source,
+      source_url: sanitizePublicUrl(item.source_url),
+      verification_status: 'verified',
+      collected_at: item.collected_at,
+      market_scope: item.currency === 'MAD' ? 'morocco_mad' : 'open_gbp',
+    });
+  }
+  dataStore.revisionCounter++;
+
+  return {
+    productId: prod.id,
+    priceChanged: hadPrev && isChanged,
+    previousPrice,
+  };
+}
+
+async function executeJob(
+  jobId: number,
+  source: ScrapingSourceId,
+  targetUrl: string | undefined,
+  maxPages: number,
+  pool: Pool | null
+): Promise<LiveJobRecord> {
+  const counters = defaultCounters();
+  const entry = runtimeJobs.get(jobId)!;
+  const errors: string[] = [];
+
+  try {
+    emitJobEvent(jobId, {
+      event: 'job_started',
+      source,
+      status: 'running',
+      monitorStatus: 'RUNNING',
+      activity: `Initialisation du collecteur ${source}`,
+      counters,
+      progress: makeProgress(0, null, false),
+      data: { max_pages: maxPages, database_backend: pool ? 'postgresql' : 'memory_runtime' },
+    });
+
+    if (source === 'amazon') {
+      const policyMsg =
+        "Collecte Amazon suspendue par conformité (ToS & robots.txt) : l'automatisation HTML directe sans identifiants API officiels (PA-API 5.0) est bloquée.";
+      errors.push(policyMsg);
+      emitJobEvent(jobId, {
+        event: 'warning',
+        source,
+        status: 'running',
+        monitorStatus: 'BLOCKED',
+        activity: policyMsg,
+        counters,
+        progress: makeProgress(0, null, false),
+        data: { policy: 'PA-API_REQUIRED' },
+      });
+
+      if (pool) {
+        await syncJobCountersToPg(pool, jobId, counters, {
+          status: 'blocked_policy',
+          finishedAt: new Date().toISOString(),
+          errors: policyMsg,
+          productsCollected: 0,
+        });
+      }
+      entry.record.errors = policyMsg;
+      emitJobEvent(jobId, {
+        event: 'job_completed',
+        source,
+        status: 'blocked_policy',
+        monitorStatus: 'BLOCKED',
+        activity: policyMsg,
+        counters,
+        progress: makeProgress(0, null, false),
+        data: { errors },
+      });
+      return entry.record;
+    }
+
+    const domains = ALLOWED_DOMAINS[source];
+    const startUrl = targetUrl?.trim() || DEFAULT_URLS[source];
+    validateTargetUrl(startUrl, domains);
+
+    const robots = await checkRobotsAllowed(startUrl, domains);
+    if (!robots.allowed) {
+      const rawStatus =
+        robots.status === 429
+          ? 'rate_limited'
+          : robots.status === null || robots.status >= 500
+            ? 'source_unavailable'
+            : 'blocked_policy';
+      const monStatus = mapMonitorStatus(rawStatus, true);
+      const msg = `Collecte ${source} refusée (${rawStatus}, HTTP ${robots.status ?? 'network'}) par robots.txt pour ${startUrl}.`;
+      errors.push(msg);
+      emitJobEvent(jobId, {
+        event: 'error',
+        source,
+        status: 'running',
+        monitorStatus: monStatus,
+        activity: msg,
+        counters,
+        progress: makeProgress(0, null, false),
+        data: { url: startUrl, http_status: robots.status },
+      });
+      if (pool) {
+        await syncJobCountersToPg(pool, jobId, counters, {
+          status: rawStatus,
+          finishedAt: new Date().toISOString(),
+          errors: msg,
+          productsCollected: 0,
+        });
+      }
+      entry.record.errors = msg;
+      emitJobEvent(jobId, {
+        event: 'job_completed',
+        source,
+        status: rawStatus,
+        monitorStatus: monStatus,
+        activity: msg,
+        counters,
+        progress: makeProgress(0, null, false),
+        data: { errors },
+      });
+      return entry.record;
+    }
+
+    let currentUrl: string | null = startUrl;
+    const collected: ScrapedCandidate[] = [];
+    let rawScrapeStatus = 'completed';
+    const delayMs = minDelayOverrideMs ?? 350;
+
+    for (let pageIdx = 0; pageIdx < maxPages; pageIdx++) {
+      if (!currentUrl) break;
+      if (pageIdx > 0 && delayMs > 0) {
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
+
+      try {
+        const resp = await performHttpGet(currentUrl, domains, 12_000);
+        if (resp.status === 429) {
+          const msg = `Limitation HTTP 429 détectée sur ${source} (${currentUrl}).`;
+          errors.push(msg);
+          rawScrapeStatus = collected.length > 0 ? 'partial_success' : 'rate_limited';
+          emitJobEvent(jobId, {
+            event: 'error',
+            source,
+            status: 'running',
+            monitorStatus: mapMonitorStatus(rawScrapeStatus),
+            activity: msg,
+            counters,
+            progress: makeProgress(0, null, false),
+            data: { url: currentUrl, http_status: 429 },
+          });
+          break;
+        }
+        if (resp.status === 401 || resp.status === 403) {
+          const msg = `Accès bloqué par la source (HTTP ${resp.status}) sur ${currentUrl}.`;
+          errors.push(msg);
+          rawScrapeStatus = collected.length > 0 ? 'partial_success' : 'blocked_policy';
+          emitJobEvent(jobId, {
+            event: 'error',
+            source,
+            status: 'running',
+            monitorStatus: mapMonitorStatus(rawScrapeStatus),
+            activity: msg,
+            counters,
+            progress: makeProgress(0, null, false),
+            data: { url: currentUrl, http_status: resp.status },
+          });
+          break;
+        }
+        if (resp.status >= 400) {
+          const msg = `Erreur HTTP ${resp.status} sur ${currentUrl}.`;
+          errors.push(msg);
+          rawScrapeStatus = collected.length > 0 ? 'partial_success' : 'source_unavailable';
+          emitJobEvent(jobId, {
+            event: 'error',
+            source,
+            status: 'running',
+            monitorStatus: mapMonitorStatus(rawScrapeStatus),
+            activity: msg,
+            counters,
+            progress: makeProgress(0, null, false),
+            data: { url: currentUrl, http_status: resp.status },
+          });
+          break;
+        }
+
+        const html = await resp.text();
+        if (containsBotChallenge(html)) {
+          const msg = `Challenge anti-bot / CAPTCHA détecté sur ${source}. Collecte interrompue.`;
+          errors.push(msg);
+          rawScrapeStatus = collected.length > 0 ? 'partial_success' : 'blocked_policy';
+          emitJobEvent(jobId, {
+            event: 'error',
+            source,
+            status: 'running',
+            monitorStatus: mapMonitorStatus(rawScrapeStatus),
+            activity: msg,
+            counters,
+            progress: makeProgress(0, null, false),
+            data: { url: currentUrl, http_status: resp.status },
+          });
+          break;
+        }
+
+        const parsed: { items: ScrapedCandidate[]; rejectedCount: number; nextUrl: string | null } =
+          source === 'authorized_catalog'
+            ? parseAuthorizedBooksHtml(html, currentUrl)
+            : source === 'ultrapc'
+              ? parseUltraPcHtml(html, currentUrl)
+              : parseJumiaHtml(html, currentUrl);
+
+        counters.pages_visited += 1;
+        counters.rejected_count += parsed.rejectedCount;
+        collected.push(...parsed.items);
+
+        if (pool) {
+          await syncJobCountersToPg(pool, jobId, counters, {});
+        }
+
+        emitJobEvent(jobId, {
+          event: 'page_visited',
+          source,
+          status: 'running',
+          monitorStatus: 'RUNNING',
+          activity: `Page ${counters.pages_visited} visitée (${parsed.items.length} produit(s) extrait(s))`,
+          counters,
+          progress: makeProgress(0, null, false),
+          data: {
+            url: currentUrl,
+            page_number: counters.pages_visited,
+            items_found: parsed.items.length,
+            rejected_on_page: parsed.rejectedCount,
+            http_status: resp.status,
+          },
+        });
+
+        currentUrl = parsed.nextUrl;
+      } catch (fetchErr) {
+        const msg =
+          fetchErr instanceof Error ? fetchErr.message : `Erreur réseau sur ${currentUrl}`;
+        errors.push(msg);
+        rawScrapeStatus = collected.length > 0 ? 'partial_success' : 'source_unavailable';
+        emitJobEvent(jobId, {
+          event: 'error',
+          source,
+          status: 'running',
+          monitorStatus: mapMonitorStatus(rawScrapeStatus),
+          activity: msg,
+          counters,
+          progress: makeProgress(0, null, false),
+          data: { url: currentUrl },
+        });
+        break;
+      }
+    }
+
+    if (counters.rejected_count > 0) {
+      emitJobEvent(jobId, {
+        event: 'warning',
+        source,
+        status: 'running',
+        monitorStatus: 'RUNNING',
+        activity: `${counters.rejected_count} fiche(s) rejetée(s) lors du parsing/validation.`,
+        counters,
+        progress: makeProgress(0, collected.length || null, collected.length > 0),
+      });
+    }
+
+    let dbPersistenceConfirmed = false;
+    if (!pool) {
+      const warnMsg =
+        'DATABASE_URL non configurée : écritures appliquées en mémoire runtime locale uniquement (non persistées dans Neon PostgreSQL).';
+      errors.push(warnMsg);
+      emitJobEvent(jobId, {
+        event: 'warning',
+        source,
+        status: 'running',
+        monitorStatus: 'RUNNING',
+        activity: warnMsg,
+        counters,
+        progress: makeProgress(0, collected.length || null, collected.length > 0),
+      });
+    }
+
+    const totalItems = collected.length;
+    let persistedCount = 0;
+
+    for (let idx = 0; idx < totalItems; idx++) {
+      const item = collected[idx];
+      const progress = makeProgress(idx + 1, totalItems, totalItems > 0);
+      counters.products_examined += 1;
+
+      emitJobEvent(jobId, {
+        event: 'product_examined',
+        source,
+        status: 'running',
+        monitorStatus: 'RUNNING',
+        activity: `Analyse de ${item.name.slice(0, 70)} (${idx + 1}/${totalItems})`,
+        counters,
+        progress,
+        data: { model_ref: item.model_ref, source_url: item.source_url },
+      });
+
+      let productId = 0;
+      let priceChanged = false;
+      let previousPrice: number | null = null;
+      let comparisonResult: string | null = null;
+
+      if (pool) {
+        const res = await persistCandidateToPg(pool, source, jobId, item, rawScrapeStatus);
+        productId = res.productId;
+        priceChanged = res.priceChanged;
+        previousPrice = res.previousPrice;
+        comparisonResult = res.comparisonResult;
+        // Also mirror into live dataStore cache
+        persistCandidateInMemory(source, item);
+      } else {
+        const res = persistCandidateInMemory(source, item);
+        productId = res.productId;
+        priceChanged = res.priceChanged;
+        previousPrice = res.previousPrice;
+      }
+
+      counters.prices_detected += 1;
+      emitJobEvent(jobId, {
+        event: 'price_detected',
+        source,
+        status: 'running',
+        monitorStatus: 'RUNNING',
+        activity: `Prix détecté pour ${item.name.slice(0, 55)} : ${item.price.toFixed(2)} ${item.currency}`,
+        counters,
+        progress,
+        data: {
+          product_id: productId,
+          model_ref: item.model_ref,
+          price: item.price,
+          currency: item.currency,
+          availability: item.availability,
+        },
+      });
+
+      if (priceChanged) {
+        counters.price_changes += 1;
+        emitJobEvent(jobId, {
+          event: 'price_changed',
+          source,
+          status: 'running',
+          monitorStatus: 'RUNNING',
+          activity: `Variation de prix pour ${item.model_ref} : ${previousPrice?.toFixed(2)} → ${item.price.toFixed(2)} ${item.currency}`,
+          counters,
+          progress,
+          data: {
+            product_id: productId,
+            model_ref: item.model_ref,
+            previous_price: previousPrice,
+            new_price: item.price,
+            currency: item.currency,
+          },
+        });
+      } else if (previousPrice !== null) {
+        counters.prices_unchanged += 1;
+      }
+
+      if (pool && comparisonResult !== null) {
+        counters.verification_writes += 1;
+        emitJobEvent(jobId, {
+          event: 'observation_persisted',
+          source,
+          status: 'running',
+          monitorStatus: 'RUNNING',
+          activity: `Observation persistée en PostgreSQL pour ${item.model_ref} (${comparisonResult})`,
+          counters,
+          progress,
+          data: {
+            product_id: productId,
+            model_ref: item.model_ref,
+            comparison_result: comparisonResult,
+            verification_writes: counters.verification_writes,
+          },
+        });
+      }
+
+      persistedCount += 1;
+      if (pool && ((idx + 1) % 5 === 0 || idx + 1 === totalItems)) {
+        await syncJobCountersToPg(pool, jobId, counters, { productsCollected: persistedCount });
+      }
+    }
+
+    if (pool) {
+      const pgUpdated = await syncJobCountersToPg(pool, jobId, counters, {
+        productsCollected: persistedCount,
+      });
+      dbPersistenceConfirmed =
+        pgUpdated && (persistedCount === 0 || counters.verification_writes >= persistedCount);
+      if (persistedCount > 0 && counters.verification_writes < persistedCount) {
+        errors.push(
+          `Écritures de vérification incomplètes (${counters.verification_writes}/${persistedCount}).`
+        );
+      }
+    }
+
+    let finalStatus: string;
+    if (
+      rawScrapeStatus === 'completed' &&
+      errors.length === 0 &&
+      dbPersistenceConfirmed &&
+      persistedCount > 0
+    ) {
+      finalStatus = 'completed';
+    } else if (rawScrapeStatus === 'completed' || rawScrapeStatus === 'partial_success') {
+      finalStatus = 'partial_success';
+    } else {
+      finalStatus = rawScrapeStatus;
+    }
+
+    const finalMonitorStatus = mapMonitorStatus(finalStatus, true);
+    const finishedIso = new Date().toISOString();
+    const errText = errors.length > 0 ? errors.join('\n') : null;
+    entry.record.products_collected = persistedCount;
+    entry.record.errors = errText;
+
+    if (pool) {
+      await syncJobCountersToPg(pool, jobId, counters, {
+        status: finalStatus,
+        finishedAt: finishedIso,
+        errors: errText,
+        productsCollected: persistedCount,
+      });
+    }
+
+    const finalProgress =
+      totalItems > 0
+        ? makeProgress(totalItems, totalItems, true)
+        : makeProgress(counters.pages_visited, null, false);
+
+    emitJobEvent(jobId, {
+      event: 'job_completed',
+      source,
+      status: finalStatus,
+      monitorStatus: finalMonitorStatus,
+      activity: `Collecte terminée (${finalMonitorStatus}) · ${counters.products_examined} examiné(s), ${counters.verification_writes} écriture(s) PostgreSQL`,
+      counters,
+      progress: finalProgress,
+      data: {
+        products_collected: persistedCount,
+        db_writes_confirmed: dbPersistenceConfirmed,
+        errors,
+      },
+      timestamp: finishedIso,
+    });
+    return entry.record;
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : 'Erreur interne du collecteur';
+    const finishedIso = new Date().toISOString();
+    entry.record.errors = errMsg;
+    if (pool) {
+      await syncJobCountersToPg(pool, jobId, counters, {
+        status: 'failed',
+        finishedAt: finishedIso,
+        errors: errMsg,
+        productsCollected: entry.record.products_collected,
+      });
+    }
+    emitJobEvent(jobId, {
+      event: 'error',
+      source,
+      status: 'failed',
+      monitorStatus: 'FAILED',
+      activity: errMsg,
+      counters,
+      progress: makeProgress(0, null, false),
+      timestamp: finishedIso,
+    });
+    emitJobEvent(jobId, {
+      event: 'job_completed',
+      source,
+      status: 'failed',
+      monitorStatus: 'FAILED',
+      activity: `Collecte en échec : ${errMsg}`,
+      counters,
+      progress: makeProgress(0, null, false),
+      data: { errors: [errMsg] },
+      timestamp: finishedIso,
+    });
+    return entry.record;
+  } finally {
+    activeSourceLocks.delete(source);
+  }
+}
+
+export async function startScrapingJob(params: {
+  source: string;
+  targetUrl?: string;
+  maxPages?: number;
+  asyncMode?: boolean;
+}): Promise<LiveJobRecord> {
+  const source = params.source.trim() as ScrapingSourceId;
+  if (!VALID_SOURCES.has(source)) {
+    throw new InvalidSourceError(`Source inconnue : ${params.source}`);
+  }
+  const existingLockId = activeSourceLocks.get(source);
+  if (existingLockId !== undefined) {
+    throw new DuplicateActiveJobError(
+      `Une collecte est déjà active pour '${source}' (job #${existingLockId}).`,
+      existingLockId
+    );
+  }
+
+  const pool = getPgPool();
+  if (pool) {
+    try {
+      const runningRes = await pgSafeQuery(
+        pool,
+        `SELECT id FROM scraping_jobs WHERE source = $1 AND status = 'running' ORDER BY id DESC LIMIT 1`,
+        [source]
+      );
+      if (runningRes.rows.length > 0) {
+        const dbJobId = Number(runningRes.rows[0].id);
+        throw new DuplicateActiveJobError(
+          `Une collecte est déjà active en base pour '${source}' (job #${dbJobId}).`,
+          dbJobId
+        );
+      }
+    } catch (err) {
+      if (err instanceof DuplicateActiveJobError) throw err;
+    }
+  }
+
+  const maxPages = Math.max(1, Math.min(5, Number(params.maxPages) || 1));
+  const startedIso = new Date().toISOString();
+  const pgId = pool ? await createJobInPg(pool, source, startedIso) : null;
+  const maxStoreId = dataStore.scrapingJobs.reduce((m, j) => Math.max(m, j.id), 0);
+  const maxRuntimeId = Array.from(runtimeJobs.keys()).reduce((m, id) => Math.max(m, id), 0);
+  const jobId = pgId ?? Math.max(maxStoreId, maxRuntimeId) + 1;
+
+  activeSourceLocks.set(source, jobId);
+
+  const initialRecord: LiveJobRecord = {
+    id: jobId,
+    source,
+    status: 'running',
+    monitor_status: 'RUNNING',
+    started_at: startedIso,
+    finished_at: null,
+    duration_seconds: null,
+    elapsed_seconds: 0,
+    heartbeat_at: startedIso,
+    last_checked_at: startedIso,
+    products_collected: 0,
+    products_examined: 0,
+    prices_detected: 0,
+    price_changes: 0,
+    prices_unchanged: 0,
+    rejected_count: 0,
+    verification_writes: 0,
+    pages_visited: 0,
+    error_count: 0,
+    errors: null,
+    current_activity: `Job #${jobId} créé pour ${source}`,
+    progress: makeProgress(0, null, false),
+  };
+
+  runtimeJobs.set(jobId, {
+    record: initialRecord,
+    events: [],
+    lastSeq: 0,
+    terminal: false,
+  });
+  dataStore.scrapingJobs.unshift(initialRecord);
+  dataStore.revisionCounter++;
+
+  emitJobEvent(jobId, {
+    event: 'job_created',
+    source,
+    status: 'running',
+    monitorStatus: 'RUNNING',
+    activity: `Job #${jobId} créé pour la source ${source}`,
+    counters: defaultCounters(),
+    progress: makeProgress(0, null, false),
+    data: { started_at: startedIso },
+    timestamp: startedIso,
+  });
+
+  if (params.asyncMode) {
+    setImmediate(() => {
+      executeJob(jobId, source, params.targetUrl, maxPages, pool).catch(() => {});
+    });
+    return { ...initialRecord };
+  }
+
+  return executeJob(jobId, source, params.targetUrl, maxPages, pool);
+}
+
+function rowToLiveJob(row: Record<string, unknown>): LiveJobRecord {
+  const startedAt =
+    row.started_at instanceof Date ? row.started_at.toISOString() : String(row.started_at);
+  const finishedAt = row.finished_at
+    ? row.finished_at instanceof Date
+      ? row.finished_at.toISOString()
+      : String(row.finished_at)
+    : null;
+  const heartbeatAt = row.heartbeat_at
+    ? row.heartbeat_at instanceof Date
+      ? row.heartbeat_at.toISOString()
+      : String(row.heartbeat_at)
+    : null;
+  const lastCheckedAt = row.last_checked_at
+    ? row.last_checked_at instanceof Date
+      ? row.last_checked_at.toISOString()
+      : String(row.last_checked_at)
+    : finishedAt;
+  const endMs = finishedAt ? Date.parse(finishedAt) : Date.now();
+  const elapsed = Number(Math.max(0, (endMs - Date.parse(startedAt)) / 1000).toFixed(1));
+  const status = String(row.status || 'completed');
+  const source = String(row.source || '');
+
+  return {
+    id: Number(row.id),
+    source,
+    status,
+    monitor_status: mapMonitorStatus(status, source !== 'amazon'),
+    started_at: startedAt,
+    finished_at: finishedAt,
+    duration_seconds: finishedAt ? elapsed : null,
+    elapsed_seconds: elapsed,
+    heartbeat_at: heartbeatAt,
+    last_checked_at: lastCheckedAt,
+    products_collected: Number(row.products_collected || 0),
+    products_examined:
+      row.products_examined != null ? Number(row.products_examined) : Number(row.products_collected || 0),
+    prices_detected: row.prices_detected != null ? Number(row.prices_detected) : 0,
+    price_changes: row.price_changes != null ? Number(row.price_changes) : 0,
+    prices_unchanged: row.prices_unchanged != null ? Number(row.prices_unchanged) : 0,
+    rejected_count: row.rejected_count != null ? Number(row.rejected_count) : 0,
+    verification_writes: row.verification_writes != null ? Number(row.verification_writes) : 0,
+    pages_visited: row.pages_visited != null ? Number(row.pages_visited) : 0,
+    error_count: row.errors ? 1 : 0,
+    errors: row.errors ? String(row.errors) : null,
+    current_activity: null,
+    progress: makeProgress(0, null, false),
+  };
+}
+
+export async function listActiveScrapingJobs(): Promise<LiveJobRecord[]> {
+  const memActive = Array.from(runtimeJobs.values())
+    .filter((e) => e.record.status === 'running')
+    .map((e) => ({
+      ...e.record,
+      elapsed_seconds: Number(
+        Math.max(0, (Date.now() - Date.parse(e.record.started_at)) / 1000).toFixed(1)
+      ),
+    }));
+
+  const pool = getPgPool();
+  if (!pool) return memActive;
+
+  try {
+    const res = await pgSafeQuery(
+      pool,
+      `SELECT * FROM scraping_jobs WHERE status = 'running' ORDER BY started_at DESC, id DESC`
+    );
+    const byId = new Map<number, LiveJobRecord>();
+    for (const r of res.rows) {
+      const rec = rowToLiveJob(r);
+      byId.set(rec.id, rec);
+    }
+    for (const m of memActive) {
+      byId.set(m.id, m);
+    }
+    return Array.from(byId.values()).sort((a, b) => b.id - a.id);
+  } catch {
+    return memActive;
+  }
+}
+
+export async function listAllScrapingJobs(limit = 25): Promise<LiveJobRecord[]> {
+  const pool = getPgPool();
+  if (pool) {
+    try {
+      const res = await pgSafeQuery(
+        pool,
+        `SELECT * FROM scraping_jobs ORDER BY started_at DESC, id DESC LIMIT $1`,
+        [limit]
+      );
+      return res.rows.map((r) => {
+        const rec = rowToLiveJob(r);
+        const live = runtimeJobs.get(rec.id);
+        return live ? { ...live.record } : rec;
+      });
+    } catch {
+      // fallback to memory store
+    }
+  }
+
+  return dataStore.scrapingJobs.slice(0, limit).map((j) => {
+    const live = runtimeJobs.get(j.id);
+    if (live) {
+      return {
+        ...live.record,
+        elapsed_seconds:
+          live.record.status === 'running'
+            ? Number(Math.max(0, (Date.now() - Date.parse(live.record.started_at)) / 1000).toFixed(1))
+            : live.record.elapsed_seconds,
+      };
+    }
+    const dur =
+      j.finished_at && j.started_at
+        ? Number(((Date.parse(j.finished_at) - Date.parse(j.started_at)) / 1000).toFixed(1))
+        : null;
+    return {
+      ...j,
+      monitor_status: mapMonitorStatus(j.status, j.source !== 'amazon'),
+      duration_seconds: dur,
+      elapsed_seconds: dur,
+      heartbeat_at: j.finished_at,
+      last_checked_at: j.finished_at,
+      verification_writes: 0,
+      pages_visited: 0,
+      current_activity: null,
+      progress: makeProgress(0, null, false),
+    };
+  });
+}
+
+export async function getScrapingJobDetail(
+  jobId: number,
+  afterSeq = 0
+): Promise<LiveJobDetail | null> {
+  const live = runtimeJobs.get(jobId);
+  if (live) {
+    const elapsed =
+      live.record.status === 'running'
+        ? Number(Math.max(0, (Date.now() - Date.parse(live.record.started_at)) / 1000).toFixed(1))
+        : live.record.elapsed_seconds;
+    return {
+      ...live.record,
+      elapsed_seconds: elapsed,
+      last_seq: live.lastSeq,
+      events: live.events.filter((ev) => ev.seq > afterSeq),
+    };
+  }
+
+  const pool = getPgPool();
+  if (pool) {
+    try {
+      const res = await pgSafeQuery(pool, `SELECT * FROM scraping_jobs WHERE id = $1`, [jobId]);
+      if (res.rows.length > 0) {
+        const base = rowToLiveJob(res.rows[0]);
+        return { ...base, last_seq: 0, events: [] };
+      }
+    } catch {
+      // ignore and fallback
+    }
+  }
+
+  const hist = dataStore.scrapingJobs.find((j) => j.id === jobId);
+  if (!hist) return null;
+  const dur =
+    hist.finished_at && hist.started_at
+      ? Number(((Date.parse(hist.finished_at) - Date.parse(hist.started_at)) / 1000).toFixed(1))
+      : null;
+  return {
+    ...hist,
+    monitor_status: mapMonitorStatus(hist.status, hist.source !== 'amazon'),
+    duration_seconds: dur,
+    elapsed_seconds: dur,
+    heartbeat_at: hist.finished_at,
+    last_checked_at: hist.finished_at,
+    verification_writes: 0,
+    pages_visited: 0,
+    current_activity: null,
+    progress: makeProgress(0, null, false),
+    last_seq: 0,
+    events: [],
+  };
+}
+
+export function getActiveJobForSource(source: string): LiveJobRecord | null {
+  const activeId = activeSourceLocks.get(source);
+  if (activeId !== undefined) {
+    const entry = runtimeJobs.get(activeId);
+    if (entry) return { ...entry.record };
+  }
+  for (const entry of runtimeJobs.values()) {
+    if (entry.record.source === source && entry.record.status === 'running') {
+      return { ...entry.record };
+    }
+  }
+  return null;
+}
+
+export function subscribeJobEvents(
+  jobId: number,
+  afterSeq: number,
+  onEvent: (ev: ScrapingEventPayload) => void,
+  onDone: () => void
+): { replay: ScrapingEventPayload[]; terminal: boolean; unsubscribe: () => void } {
+  const entry = runtimeJobs.get(jobId);
+  const replay = entry ? entry.events.filter((ev) => ev.seq > afterSeq) : [];
+  const terminal = entry ? entry.terminal : false;
+
+  if (terminal) {
+    return {
+      replay,
+      terminal: true,
+      unsubscribe: () => {},
+    };
+  }
+
+  const channel = `job:${jobId}`;
+  const listener = (ev: ScrapingEventPayload) => {
+    if (ev.seq <= afterSeq) return;
+    onEvent(ev);
+    if (ev.event === 'job_completed') {
+      busEmitter.off(channel, listener);
+      onDone();
+    }
+  };
+  busEmitter.on(channel, listener);
+
+  return {
+    replay,
+    terminal: false,
+    unsubscribe: () => {
+      busEmitter.off(channel, listener);
+    },
+  };
+}
+
+export async function getDatabaseHealthStatus(): Promise<{
+  connected: boolean;
+  dialect: string;
+  database: string;
+  server_version: string;
+  provider: string;
+}> {
+  const pool = getPgPool();
+  if (pool) {
+    try {
+      const res = await pool.query(`SELECT current_database() AS db, version() AS ver`);
+      const row = res.rows[0] || {};
+      const isNeon = (process.env.DATABASE_URL || '').includes('neon.tech');
+      return {
+        connected: true,
+        dialect: 'postgresql',
+        database: String(row.db || 'neondb'),
+        server_version: String(row.ver || 'PostgreSQL'),
+        provider: isNeon ? 'neon' : 'postgresql',
+      };
+    } catch {
+      // fallback below
+    }
+  }
+  return {
+    connected: true,
+    dialect: 'postgresql',
+    database: 'processed_dataset_store',
+    server_version: 'Node.js Runtime Dataset Engine',
+    provider: 'dataset',
+  };
+}

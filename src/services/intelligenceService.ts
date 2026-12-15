@@ -6,9 +6,13 @@ import type {
   PlatformName,
   PriceComparisonEntry,
   Product,
+  ScrapingEventType,
+  ScrapingJobDetailRecord,
+  ScrapingJobEventRecord,
   ScrapingJobRecord,
+  ScrapingProgressInfo,
 } from '../types';
-import { apiBlobRequest, apiRequest, DEFAULT_API_CONFIG } from './apiClient';
+import { apiBlobRequest, apiRequest, DEFAULT_API_CONFIG, normalizeBackendApiUrl } from './apiClient';
 
 export interface DashboardSummary {
   sourceLabel?: string;
@@ -145,6 +149,119 @@ interface BackendReviewOut {
   verification_status?: string;
   review_date: string;
   collected_at: string;
+}
+
+interface BackendScrapingProgressOut {
+  current?: number;
+  total?: number | null;
+  measurable?: boolean;
+  pct?: number | null;
+}
+
+interface BackendScrapingEventOut {
+  seq: number;
+  event: string;
+  job_id: number;
+  source: string;
+  status: string;
+  monitor_status: string;
+  timestamp: string;
+  activity: string;
+  counters?: Record<string, number>;
+  progress?: BackendScrapingProgressOut;
+  data?: Record<string, unknown>;
+}
+
+interface BackendScrapingJobOut {
+  id: number;
+  source: string;
+  status: string;
+  monitor_status?: string;
+  started_at: string;
+  finished_at: string | null;
+  duration_seconds?: number | null;
+  elapsed_seconds?: number | null;
+  heartbeat_at?: string | null;
+  last_checked_at?: string | null;
+  products_collected: number;
+  products_examined?: number | null;
+  prices_detected?: number | null;
+  price_changes?: number | null;
+  prices_unchanged?: number | null;
+  rejected_count?: number | null;
+  verification_writes?: number | null;
+  pages_visited?: number | null;
+  error_count?: number | null;
+  errors: string | null;
+  current_activity?: string | null;
+  progress?: BackendScrapingProgressOut | null;
+}
+
+function mapProgressInfo(raw?: BackendScrapingProgressOut | null): ScrapingProgressInfo | null {
+  if (!raw) return null;
+  return {
+    current: Number(raw.current ?? 0),
+    total: raw.total ?? null,
+    measurable: Boolean(raw.measurable),
+    pct: raw.pct ?? null,
+  };
+}
+
+export function mapBackendScrapingEvent(ev: BackendScrapingEventOut): ScrapingJobEventRecord {
+  const c = ev.counters ?? {};
+  return {
+    seq: ev.seq,
+    event: ev.event as ScrapingEventType,
+    jobId: ev.job_id,
+    source: ev.source,
+    status: ev.status,
+    monitorStatus: ev.monitor_status,
+    timestamp: ev.timestamp,
+    activity: ev.activity,
+    counters: {
+      products_examined: Number(c.products_examined ?? 0),
+      prices_detected: Number(c.prices_detected ?? 0),
+      price_changes: Number(c.price_changes ?? 0),
+      prices_unchanged: Number(c.prices_unchanged ?? 0),
+      rejected_count: Number(c.rejected_count ?? 0),
+      verification_writes: Number(c.verification_writes ?? 0),
+      pages_visited: Number(c.pages_visited ?? 0),
+    },
+    progress: mapProgressInfo(ev.progress) ?? {
+      current: 0,
+      total: null,
+      measurable: false,
+      pct: null,
+    },
+    data: ev.data ?? {},
+  };
+}
+
+function mapBackendScrapingJob(j: BackendScrapingJobOut): ScrapingJobRecord {
+  return {
+    id: j.id,
+    source: j.source,
+    status: j.status,
+    monitorStatus: j.monitor_status,
+    startedAt: j.started_at,
+    finishedAt: j.finished_at,
+    durationSeconds: j.duration_seconds ?? null,
+    elapsedSeconds: j.elapsed_seconds ?? j.duration_seconds ?? null,
+    heartbeatAt: j.heartbeat_at ?? null,
+    lastCheckedAt: j.last_checked_at ?? null,
+    productsCollected: j.products_collected,
+    productsExamined: j.products_examined ?? null,
+    pricesDetected: j.prices_detected ?? null,
+    priceChanges: j.price_changes ?? null,
+    pricesUnchanged: j.prices_unchanged ?? null,
+    rejectedCount: j.rejected_count ?? null,
+    verificationWrites: j.verification_writes ?? 0,
+    pagesVisited: j.pages_visited ?? 0,
+    errorCount: j.error_count ?? null,
+    errors: j.errors,
+    currentActivity: j.current_activity ?? null,
+    progress: mapProgressInfo(j.progress),
+  };
 }
 
 export interface BackendDatabaseHealth {
@@ -444,6 +561,8 @@ export const intelligenceService = {
         error_count?: number;
         duration_seconds?: number | null;
         last_job_status: string | null;
+        active_job_id?: number | null;
+        heartbeat_at?: string | null;
         notes: string;
       }[]
     >('/scraping/sources', undefined, baseUrl);
@@ -474,6 +593,8 @@ export const intelligenceService = {
       errorCount: r.error_count ?? 0,
       durationSeconds: r.duration_seconds ?? null,
       lastJobStatus: r.last_job_status,
+      activeJobId: r.active_job_id ?? null,
+      heartbeatAt: r.heartbeat_at ?? null,
       notes: r.notes,
     }));
   },
@@ -481,43 +602,47 @@ export const intelligenceService = {
   async getLiveScrapingJobs(
     baseUrl = DEFAULT_API_CONFIG.baseUrl
   ): Promise<ScrapingJobRecord[]> {
-    const rows = await apiRequest<
-      {
-        id: number;
-        source: string;
-        status: string;
-        monitor_status?: string;
-        started_at: string;
-        finished_at: string | null;
-        duration_seconds?: number | null;
-        products_collected: number;
-        products_examined?: number | null;
-        prices_detected?: number | null;
-        price_changes?: number | null;
-        prices_unchanged?: number | null;
-        rejected_count?: number | null;
-        error_count?: number | null;
-        errors: string | null;
-      }[]
-    >('/scraping/jobs', undefined, baseUrl);
+    const rows = await apiRequest<BackendScrapingJobOut[]>('/scraping/jobs', undefined, baseUrl);
+    return rows.map(mapBackendScrapingJob);
+  },
 
-    return rows.map((j) => ({
-      id: j.id,
-      source: j.source,
-      status: j.status,
-      monitorStatus: j.monitor_status,
-      startedAt: j.started_at,
-      finishedAt: j.finished_at,
-      durationSeconds: j.duration_seconds ?? null,
-      productsCollected: j.products_collected,
-      productsExamined: j.products_examined ?? null,
-      pricesDetected: j.prices_detected ?? null,
-      priceChanges: j.price_changes ?? null,
-      pricesUnchanged: j.prices_unchanged ?? null,
-      rejectedCount: j.rejected_count ?? null,
-      errorCount: j.error_count ?? null,
-      errors: j.errors,
-    }));
+  async getActiveScrapingJobs(
+    baseUrl = DEFAULT_API_CONFIG.baseUrl
+  ): Promise<ScrapingJobRecord[]> {
+    const rows = await apiRequest<BackendScrapingJobOut[]>(
+      '/scraping/jobs/active',
+      undefined,
+      baseUrl
+    );
+    return rows.map(mapBackendScrapingJob);
+  },
+
+  async getScrapingJobDetail(
+    jobId: number,
+    afterSeq = 0,
+    baseUrl = DEFAULT_API_CONFIG.baseUrl
+  ): Promise<ScrapingJobDetailRecord> {
+    const raw = await apiRequest<
+      BackendScrapingJobOut & {
+        last_seq?: number;
+        events?: BackendScrapingEventOut[];
+      }
+    >(`/scraping/jobs/${encodeURIComponent(String(jobId))}?after_seq=${Math.max(0, afterSeq)}`, undefined, baseUrl);
+    return {
+      ...mapBackendScrapingJob(raw),
+      lastSeq: raw.last_seq ?? 0,
+      events: (raw.events ?? []).map(mapBackendScrapingEvent),
+    };
+  },
+
+  buildScrapingEventsUrl(
+    jobId: number,
+    afterSeq = 0,
+    baseUrl = DEFAULT_API_CONFIG.baseUrl
+  ): string {
+    const cleanBase = normalizeBackendApiUrl(baseUrl);
+    const qs = afterSeq > 0 ? `?after_seq=${Math.max(0, afterSeq)}` : '';
+    return `${cleanBase}/scraping/jobs/${encodeURIComponent(String(jobId))}/events${qs}`;
   },
 
   async getScrapingNextRuns(
@@ -729,15 +854,7 @@ export const intelligenceService = {
     maxPages = 1,
     baseUrl = DEFAULT_API_CONFIG.baseUrl
   ): Promise<ScrapingJobRecord> {
-    const j = await apiRequest<{
-      id: number;
-      source: string;
-      status: string;
-      started_at: string;
-      finished_at: string | null;
-      products_collected: number;
-      errors: string | null;
-    }>(
+    const j = await apiRequest<BackendScrapingJobOut>(
       '/scraping/jobs',
       {
         method: 'POST',
@@ -750,15 +867,29 @@ export const intelligenceService = {
       60000
     );
 
-    return {
-      id: j.id,
-      source: j.source,
-      status: j.status,
-      startedAt: j.started_at,
-      finishedAt: j.finished_at,
-      productsCollected: j.products_collected,
-      errors: j.errors,
-    };
+    return mapBackendScrapingJob(j);
+  },
+
+  async startLiveScrapingJob(
+    source: 'amazon' | 'jumia' | 'ultrapc' | 'authorized_catalog',
+    apiKey: string,
+    maxPages = 1,
+    baseUrl = DEFAULT_API_CONFIG.baseUrl
+  ): Promise<ScrapingJobRecord> {
+    const j = await apiRequest<BackendScrapingJobOut>(
+      '/scraping/jobs/start',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({ source, max_pages: maxPages }),
+      },
+      baseUrl,
+      15000
+    );
+
+    return mapBackendScrapingJob(j);
   },
 
   async getMarketTrends(

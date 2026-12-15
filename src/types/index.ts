@@ -139,6 +139,49 @@ export interface NotificationItem {
   targetPage: PageId;
 }
 
+export type ScrapingEventType =
+  | 'job_created'
+  | 'job_started'
+  | 'page_visited'
+  | 'product_examined'
+  | 'price_detected'
+  | 'price_changed'
+  | 'observation_persisted'
+  | 'warning'
+  | 'error'
+  | 'job_completed';
+
+export interface ScrapingJobCounters {
+  products_examined: number;
+  prices_detected: number;
+  price_changes: number;
+  prices_unchanged: number;
+  rejected_count: number;
+  verification_writes: number;
+  pages_visited: number;
+}
+
+export interface ScrapingProgressInfo {
+  current: number;
+  total: number | null;
+  measurable: boolean;
+  pct: number | null;
+}
+
+export interface ScrapingJobEventRecord {
+  seq: number;
+  event: ScrapingEventType;
+  jobId: number;
+  source: string;
+  status: string;
+  monitorStatus: string;
+  timestamp: string;
+  activity: string;
+  counters: ScrapingJobCounters;
+  progress: ScrapingProgressInfo;
+  data: Record<string, unknown>;
+}
+
 export interface ScrapingJobRecord {
   id: number;
   source: string;
@@ -147,14 +190,26 @@ export interface ScrapingJobRecord {
   startedAt: string;
   finishedAt: string | null;
   durationSeconds?: number | null;
+  elapsedSeconds?: number | null;
+  heartbeatAt?: string | null;
+  lastCheckedAt?: string | null;
   productsCollected: number;
   productsExamined?: number | null;
   pricesDetected?: number | null;
   priceChanges?: number | null;
   pricesUnchanged?: number | null;
   rejectedCount?: number | null;
+  verificationWrites?: number | null;
+  pagesVisited?: number | null;
   errorCount?: number | null;
   errors: string | null;
+  currentActivity?: string | null;
+  progress?: ScrapingProgressInfo | null;
+}
+
+export interface ScrapingJobDetailRecord extends ScrapingJobRecord {
+  lastSeq: number;
+  events: ScrapingJobEventRecord[];
 }
 
 export interface LiveDataSourceItem {

@@ -1,0 +1,318 @@
+import http from 'node:http';
+import express from 'express';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { Pool } from 'pg';
+import { apiRouter } from '../apiRouter';
+import {
+  resetRuntimeScrapingForTests,
+  setScraperTestHooks,
+  type FetchResponseLike,
+} from '../realtimeScraping';
+
+const TEST_API_KEY = 'vitest-scraper-key-999';
+
+function createTestServer(): Promise<{ server: http.Server; baseUrl: string }> {
+  const app = express();
+  app.use('/api/v1', apiRouter);
+  return new Promise((resolve) => {
+    const server = app.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      resolve({ server, baseUrl: `http://127.0.0.1:${port}/api/v1` });
+    });
+  });
+}
+
+function makeResponse(status: number, body: string, headers: Record<string, string> = {}): FetchResponseLike {
+  return {
+    status,
+    headers: {
+      get: (name: string) => headers[name.toLowerCase()] ?? null,
+    },
+    text: async () => body,
+  };
+}
+
+function parseSseFrames(raw: string): Array<{ id: number; event: string; data: Record<string, unknown> }> {
+  const frames: Array<{ id: number; event: string; data: Record<string, unknown> }> = [];
+  for (const chunk of raw.split('\n\n')) {
+    const trimmed = chunk.trim();
+    if (!trimmed || trimmed.startsWith(':')) continue;
+    let id = 0;
+    let event = 'message';
+    let data: Record<string, unknown> | null = null;
+    for (const line of trimmed.split('\n')) {
+      if (line.startsWith('id:')) id = Number(line.slice(3).trim());
+      else if (line.startsWith('event:')) event = line.slice(6).trim();
+      else if (line.startsWith('data:')) data = JSON.parse(line.slice(5).trim()) as Record<string, unknown>;
+    }
+    if (data) frames.push({ id, event, data });
+  }
+  return frames;
+}
+
+const SAMPLE_BOOKS_HTML = `
+<html><body>
+  <article class="product_pod">
+    <h3><a href="catalogue/alpha_101/index.html" title="Alpha Intelligence Book">Alpha Intelligence Book</a></h3>
+    <p class="price_color">£29.50</p>
+    <p class="instock availability">In stock</p>
+  </article>
+  <article class="product_pod">
+    <h3><a href="catalogue/beta_102/index.html" title="Beta Invalid Price Book">Beta Invalid Price Book</a></h3>
+    <p class="price_color">Free</p>
+    <p class="instock availability">In stock</p>
+  </article>
+</body></html>
+`;
+
+describe('Node/Express Real-Time Scraping Monitor & SSE', () => {
+  let server: http.Server | null = null;
+  let baseUrl = '';
+  const prevApiKey = process.env.SCRAPER_API_KEY;
+  const prevDbUrl = process.env.DATABASE_URL;
+
+  beforeEach(async () => {
+    resetRuntimeScrapingForTests();
+    process.env.SCRAPER_API_KEY = TEST_API_KEY;
+    delete process.env.DATABASE_URL;
+    setScraperTestHooks({ minDelayMs: 0 });
+    const srv = await createTestServer();
+    server = srv.server;
+    baseUrl = srv.baseUrl;
+  });
+
+  afterEach(async () => {
+    resetRuntimeScrapingForTests();
+    if (prevApiKey === undefined) delete process.env.SCRAPER_API_KEY;
+    else process.env.SCRAPER_API_KEY = prevApiKey;
+    if (prevDbUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = prevDbUrl;
+
+    if (server) {
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+      server = null;
+    }
+  });
+
+  it('streams all real scraping events over SSE and reports PARTIAL_SUCCESS when Postgres DB is not configured', async () => {
+    setScraperTestHooks({
+      minDelayMs: 0,
+      fetcher: async (url: string) => {
+        if (url.endsWith('/robots.txt')) {
+          return makeResponse(200, 'User-agent: *\nAllow: /\n');
+        }
+        return makeResponse(200, SAMPLE_BOOKS_HTML);
+      },
+    });
+
+    const startRes = await fetch(`${baseUrl}/scraping/jobs/start`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${TEST_API_KEY}`,
+      },
+      body: JSON.stringify({ source: 'authorized_catalog', max_pages: 1 }),
+    });
+    expect(startRes.status).toBe(202);
+    const started = (await startRes.json()) as { id: number; status: string };
+    expect(started.status).toBe('running');
+
+    const sseRes = await fetch(`${baseUrl}/scraping/jobs/${started.id}/events`);
+    expect(sseRes.status).toBe(200);
+    expect(sseRes.headers.get('content-type')).toContain('text/event-stream');
+    const sseText = await sseRes.text();
+    const frames = parseSseFrames(sseText);
+
+    const eventNames = frames.map((f) => f.event);
+    expect(eventNames).toContain('job_created');
+    expect(eventNames).toContain('job_started');
+    expect(eventNames).toContain('page_visited');
+    expect(eventNames).toContain('product_examined');
+    expect(eventNames).toContain('price_detected');
+    expect(eventNames).toContain('warning'); // 1 rejected item ('Free') + non-PG runtime warning
+    expect(eventNames).toContain('job_completed');
+
+    const finalFrame = frames[frames.length - 1];
+    expect(finalFrame.data.status).toBe('partial_success');
+    expect(finalFrame.data.monitor_status).toBe('PARTIAL_SUCCESS');
+    const counters = finalFrame.data.counters as Record<string, number>;
+    expect(counters.products_examined).toBe(1);
+    expect(counters.prices_detected).toBe(1);
+    expect(counters.rejected_count).toBe(1);
+    expect(counters.pages_visited).toBe(1);
+  });
+
+  it('returns SUCCESS only when PostgreSQL persistence writes are confirmed and emits price_changed & observation_persisted', async () => {
+    const executedQueries: string[] = [];
+    process.env.DATABASE_URL = 'postgresql://fake-neon-host/neondb';
+
+    const fakeClient = {
+      query: async (sql: string) => {
+        executedQueries.push(sql);
+        if (sql.includes('INSERT INTO scraping_jobs')) {
+          return { rows: [{ id: 8801 }] };
+        }
+        if (sql.includes('SELECT id FROM products')) return { rows: [{ id: 501 }] };
+        if (sql.includes('SELECT id FROM sellers')) return { rows: [{ id: 601 }] };
+        if (sql.includes('FROM prices')) {
+          return { rows: [{ price: 35.0, collected_at: '2026-12-01T00:00:00.000Z' }] };
+        }
+        if (sql.includes('information_schema.tables')) {
+          return { rows: [{ '?column?': 1 }] };
+        }
+        return { rows: [] };
+      },
+      release: () => {},
+    };
+
+    const fakePool = {
+      query: async (sql: string) => {
+        executedQueries.push(sql);
+        if (sql.includes('INSERT INTO scraping_jobs')) return { rows: [{ id: 8801 }] };
+        if (sql.includes('SELECT id FROM scraping_jobs WHERE source')) return { rows: [] };
+        return { rows: [] };
+      },
+      connect: async () => fakeClient,
+      end: async () => {},
+    } as unknown as Pool;
+
+    setScraperTestHooks({
+      minDelayMs: 0,
+      poolFactory: () => fakePool,
+      fetcher: async (url: string) => {
+        if (url.endsWith('/robots.txt')) return makeResponse(200, 'User-agent: *\nAllow: /\n');
+        return makeResponse(200, SAMPLE_BOOKS_HTML);
+      },
+    });
+
+    const res = await fetch(`${baseUrl}/scraping/jobs`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${TEST_API_KEY}`,
+      },
+      body: JSON.stringify({ source: 'authorized_catalog', max_pages: 1, async_mode: false }),
+    });
+
+    expect(res.status).toBe(201);
+    const job = (await res.json()) as {
+      id: number;
+      status: string;
+      monitor_status: string;
+      verification_writes: number;
+      price_changes: number;
+    };
+    expect(job.id).toBe(8801);
+    expect(job.status).toBe('completed');
+    expect(job.monitor_status).toBe('SUCCESS');
+    expect(job.verification_writes).toBe(1);
+    expect(job.price_changes).toBe(1);
+    expect(executedQueries.some((q) => q.includes('INSERT INTO verification_observations'))).toBe(true);
+
+    const detailRes = await fetch(`${baseUrl}/scraping/jobs/${job.id}`);
+    const detail = (await detailRes.json()) as { events: Array<{ event: string }> };
+    const evNames = detail.events.map((e) => e.event);
+    expect(evNames).toContain('price_changed');
+    expect(evNames).toContain('observation_persisted');
+    expect(evNames).toContain('job_completed');
+  });
+
+  it('prevents duplicate active jobs (409), keeps Amazon BLOCKED, and supports SSE reconnection replay', async () => {
+    let releasePage!: () => void;
+    const pageGate = new Promise<void>((resolve) => {
+      releasePage = resolve;
+    });
+
+    setScraperTestHooks({
+      minDelayMs: 0,
+      fetcher: async (url: string) => {
+        if (url.endsWith('/robots.txt')) return makeResponse(200, 'User-agent: *\nAllow: /\n');
+        await pageGate;
+        return makeResponse(200, SAMPLE_BOOKS_HTML);
+      },
+    });
+
+    const firstRes = await fetch(`${baseUrl}/scraping/jobs/start`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${TEST_API_KEY}`,
+      },
+      body: JSON.stringify({ source: 'authorized_catalog', max_pages: 1 }),
+    });
+    expect(firstRes.status).toBe(202);
+    const firstJob = (await firstRes.json()) as { id: number };
+
+    // Duplicate run for the same source must be rejected with 409 Conflict
+    const dupRes = await fetch(`${baseUrl}/scraping/jobs/start`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${TEST_API_KEY}`,
+      },
+      body: JSON.stringify({ source: 'authorized_catalog', max_pages: 1 }),
+    });
+    expect(dupRes.status).toBe(409);
+    const dupBody = (await dupRes.json()) as { active_job_id: number };
+    expect(dupBody.active_job_id).toBe(firstJob.id);
+
+    releasePage();
+
+    // Wait for completion via SSE
+    const sseFull = await fetch(`${baseUrl}/scraping/jobs/${firstJob.id}/events`);
+    const fullFrames = parseSseFrames(await sseFull.text());
+    expect(fullFrames.length).toBeGreaterThan(3);
+
+    // Reconnection replay using Last-Event-ID skips earlier sequences
+    const pivotSeq = fullFrames[2].id;
+    const replayRes = await fetch(`${baseUrl}/scraping/jobs/${firstJob.id}/events`, {
+      headers: { 'Last-Event-ID': String(pivotSeq) },
+    });
+    const replayFrames = parseSseFrames(await replayRes.text());
+    expect(replayFrames.length).toBeGreaterThan(0);
+    expect(replayFrames.every((f) => f.id > pivotSeq)).toBe(true);
+
+    // Amazon remains BLOCKED
+    const amazonRes = await fetch(`${baseUrl}/scraping/jobs`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${TEST_API_KEY}`,
+      },
+      body: JSON.stringify({ source: 'amazon', max_pages: 1 }),
+    });
+    expect(amazonRes.status).toBe(201);
+    const amazonJob = (await amazonRes.json()) as { status: string; monitor_status: string };
+    expect(amazonJob.status).toBe('blocked_policy');
+    expect(amazonJob.monitor_status).toBe('BLOCKED');
+  });
+
+  it('emits error event and finishes with FAILED on HTTP 503 source error', async () => {
+    setScraperTestHooks({
+      minDelayMs: 0,
+      fetcher: async (url: string) => {
+        if (url.endsWith('/robots.txt')) return makeResponse(200, 'User-agent: *\nAllow: /\n');
+        return makeResponse(503, 'Service Unavailable');
+      },
+    });
+
+    const res = await fetch(`${baseUrl}/scraping/jobs`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${TEST_API_KEY}`,
+      },
+      body: JSON.stringify({ source: 'ultrapc', max_pages: 1 }),
+    });
+    expect(res.status).toBe(201);
+    const job = (await res.json()) as { id: number; status: string; monitor_status: string };
+    expect(job.status).toBe('source_unavailable');
+    expect(job.monitor_status).toBe('FAILED');
+
+    const detailRes = await fetch(`${baseUrl}/scraping/jobs/${job.id}`);
+    const detail = (await detailRes.json()) as { events: Array<{ event: string }> };
+    expect(detail.events.some((e) => e.event === 'error')).toBe(true);
+    expect(detail.events[detail.events.length - 1].event).toBe('job_completed');
+  });
+});

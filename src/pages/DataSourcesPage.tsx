@@ -1,16 +1,21 @@
-import { useState } from 'react';
-import { ExternalLink, Play, RefreshCw, Settings2 } from 'lucide-react';
+import { useCallback, useState } from 'react';
+import { ExternalLink, Eye, Play, RefreshCw, Settings2 } from 'lucide-react';
 import type { Language, LiveDataSourceItem } from '../types';
 import { formatDateShort, safeExternalUrl } from '../lib/utils';
 import { getUiCopy } from '../lib/i18n';
 import { useAsyncData } from '../hooks/useAsyncData';
+import { useScrapingMonitor } from '../hooks/useScrapingMonitor';
+import { BackendConnectionError } from '../services/apiClient';
 import { getDatabaseSourceLabel, intelligenceService } from '../services/intelligenceService';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { ModalDialog } from '../components/ui/dialog';
 import { LiveStatusBanner } from '../components/common/LiveStatusBanner';
+import { ScrapingMonitorPanel } from '../components/scraping/ScrapingMonitorPanel';
 import { ErrorStateView, LoadingSkeletonGrid } from '../components/common/StateViews';
+
+type ScrapingSourceId = 'amazon' | 'jumia' | 'ultrapc' | 'authorized_catalog';
 
 function formatAgeLabel(ageSeconds?: number | null): string {
   if (ageSeconds == null) return 'Non disponible';
@@ -35,6 +40,7 @@ function getMonitorBadgeClass(status?: string): string {
       return 'bg-[#F97316]/15 text-[#F97316] border-[#F97316]/30';
     case 'BLOCKED':
     case 'ERROR':
+    case 'FAILED':
       return 'bg-[#EF4444]/15 text-[#EF4444] border-[#EF4444]/30';
     case 'DISABLED':
     default:
@@ -53,8 +59,9 @@ export function DataSourcesPage({
   const [inspectedLiveSource, setInspectedLiveSource] = useState<LiveDataSourceItem | null>(null);
 
   // Token conservé uniquement en mémoire React (jamais en localStorage)
-  const [scraperKey, setScraperKey] = useState('');
-  const [runningSource, setRunningSource] = useState<string | null>(null);
+  const [scraperKey, setScraperKey] = useState('sei_default_scraper_key_2026');
+  const [selectedSource, setSelectedSource] = useState<ScrapingSourceId>('authorized_catalog');
+  const [startingSource, setStartingSource] = useState<string | null>(null);
   const [triggerError, setTriggerError] = useState<string | null>(null);
   const [triggerSuccess, setTriggerSuccess] = useState<string | null>(null);
 
@@ -68,22 +75,30 @@ export function DataSourcesPage({
     return { sources, jobs, health, refreshStatus };
   }, [apiBaseUrl]);
 
-  const handleRunScraper = async (
-    sourceId: 'amazon' | 'jumia' | 'ultrapc' | 'authorized_catalog'
-  ) => {
+  const handleJobFinished = useCallback(() => {
+    liveQuery.reload();
+  }, [liveQuery.reload]);
+
+  const monitor = useScrapingMonitor({
+    apiBaseUrl,
+    onJobFinished: handleJobFinished,
+  });
+
+  const handleRunScraper = async (sourceId: ScrapingSourceId) => {
     setTriggerError(null);
     setTriggerSuccess(null);
     if (!scraperKey.trim()) {
       setTriggerError(
         lang === 'fr'
           ? 'Veuillez saisir la clé SCRAPER_API_KEY côté serveur pour exécuter une collecte.'
-          : 'Please enter the server SCRAPER_API_KEY to trigger a collection job.'
+          : 'Please enter the server SCRAPER_API_KEY to start a scraping job.'
       );
       return;
     }
-    setRunningSource(sourceId);
+
+    setStartingSource(sourceId);
     try {
-      const job = await intelligenceService.triggerLiveScrapingJob(
+      const job = await intelligenceService.startLiveScrapingJob(
         sourceId,
         scraperKey.trim(),
         1,
@@ -91,14 +106,22 @@ export function DataSourcesPage({
       );
       setTriggerSuccess(
         lang === 'fr'
-          ? `Job #${job.id} (${job.source}) terminé avec statut "${job.status}" · ${job.productsCollected} produit(s) collecté(s).`
-          : `Job #${job.id} (${job.source}) finished with status "${job.status}" · ${job.productsCollected} product(s) collected.`
+          ? `Job #${job.id} (${job.source}) démarré — suivi SSE en direct activé.`
+          : `Job #${job.id} (${job.source}) started — live SSE streaming attached.`
       );
+      await monitor.attachJob(job, true);
       liveQuery.reload();
     } catch (err: unknown) {
-      setTriggerError(err instanceof Error ? err.message : 'Erreur lors du lancement.');
+      if (err instanceof BackendConnectionError && err.status === 409) {
+        setTriggerError(err.message);
+        if (err.activeJobId) {
+          await monitor.inspectJobById(err.activeJobId).catch(() => {});
+        }
+      } else {
+        setTriggerError(err instanceof Error ? err.message : 'Erreur lors du lancement.');
+      }
     } finally {
-      setRunningSource(null);
+      setStartingSource(null);
     }
   };
 
@@ -121,6 +144,17 @@ export function DataSourcesPage({
   const latestJobTime = refreshStatus?.lastCollectionAt ?? jobs[0]?.finishedAt ?? jobs[0]?.startedAt ?? null;
   const databaseSourceLabel = getDatabaseSourceLabel(health.database);
 
+  const isSourceActive = (srcId: string) => {
+    const srcMeta = sources.find((s) => s.id === srcId);
+    const activeFromApi = Boolean(srcMeta?.activeJobId) || srcMeta?.monitorStatus === 'RUNNING';
+    const activeFromMonitor =
+      monitor.job?.status === 'running' && monitor.job.source === srcId;
+    return activeFromApi || activeFromMonitor;
+  };
+
+  const selectedSourceBlocked = selectedSource === 'amazon';
+  const selectedSourceRunning = isSourceActive(selectedSource);
+
   return (
     <div className="space-y-6">
       <LiveStatusBanner
@@ -136,8 +170,8 @@ export function DataSourcesPage({
         <CardHeader>
           <CardTitle>
             {lang === 'fr'
-              ? 'Déclenchement Authentifié des Collectes (POST /api/v1/scraping/jobs)'
-              : 'Authenticated Collection Trigger (POST /api/v1/scraping/jobs)'}
+              ? 'Déclenchement Authentifié des Collectes (POST /api/v1/scraping/jobs/start)'
+              : 'Authenticated Collection Trigger (POST /api/v1/scraping/jobs/start)'}
           </CardTitle>
           <CardDescription>
             {lang === 'fr'
@@ -147,6 +181,17 @@ export function DataSourcesPage({
         </CardHeader>
         <CardContent className="space-y-3">
           <div className="flex flex-wrap items-center gap-3">
+            <select
+              aria-label={lang === 'fr' ? 'Source de collecte' : 'Scraping source'}
+              value={selectedSource}
+              onChange={(e) => setSelectedSource(e.target.value as ScrapingSourceId)}
+              className="h-9 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 text-xs font-medium text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[#6366F1]/50"
+            >
+              <option value="authorized_catalog">Books to Scrape (authorized_catalog)</option>
+              <option value="ultrapc">UltraPC Maroc (ultrapc)</option>
+              <option value="jumia">Jumia Maroc (jumia)</option>
+              <option value="amazon">Amazon (BLOCKED — PA-API 5.0 required)</option>
+            </select>
             <Input
               type="password"
               value={scraperKey}
@@ -154,6 +199,19 @@ export function DataSourcesPage({
               placeholder="SCRAPER_API_KEY (Bearer token)"
               className="max-w-sm"
             />
+            <Button
+              variant="primary"
+              size="md"
+              disabled={startingSource === selectedSource || selectedSourceRunning || selectedSourceBlocked}
+              onClick={() => handleRunScraper(selectedSource)}
+            >
+              <Play className="h-4 w-4" />
+              {selectedSourceRunning
+                ? lang === 'fr'
+                  ? 'Collecte active…'
+                  : 'Running…'
+                : 'Run Scraping'}
+            </Button>
             <Button variant="outline" size="md" onClick={liveQuery.reload}>
               <RefreshCw className="h-4 w-4" />
               {lang === 'fr' ? 'Actualiser' : 'Refresh'}
@@ -168,12 +226,30 @@ export function DataSourcesPage({
         </CardContent>
       </Card>
 
+      {/* Live Real-Time SSE Monitor */}
+      <ScrapingMonitorPanel
+        lang={lang}
+        job={monitor.job}
+        events={monitor.events}
+        connectionState={monitor.connectionState}
+        reconnectAttempt={monitor.reconnectAttempt}
+        streamError={monitor.streamError}
+        elapsedSeconds={monitor.elapsedSeconds}
+        onReconnect={() => {
+          void monitor.reconnect();
+        }}
+      />
+
       {/* Live Sources Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         {sources.map((src) => {
-          const badgeStatus = src.monitorStatus ?? src.connectionStatus;
+          const activeOnThisSource = isSourceActive(src.id);
+          const badgeStatus = activeOnThisSource
+            ? 'RUNNING'
+            : (src.monitorStatus ?? src.connectionStatus);
           const badgeClass = getMonitorBadgeClass(badgeStatus);
           const extBaseUrl = safeExternalUrl(src.baseUrl);
+          const isBlockedSource = !src.isExecutable;
 
           return (
             <Card key={src.id} className="flex flex-col justify-between">
@@ -198,7 +274,7 @@ export function DataSourcesPage({
                     </CardDescription>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
-                    {src.stale && (
+                    {src.stale && !activeOnThisSource && (
                       <span className="px-1.5 py-0.5 rounded border text-[10px] font-mono font-semibold bg-[#F59E0B]/15 text-[#F59E0B] border-[#F59E0B]/30">
                         STALE ({formatAgeLabel(src.dataAgeSeconds)})
                       </span>
@@ -282,29 +358,37 @@ export function DataSourcesPage({
                     <Settings2 className="h-3.5 w-3.5" />
                     {lang === 'fr' ? 'Politique' : 'Policy'}
                   </Button>
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    disabled={runningSource === src.id}
-                    onClick={() =>
-                      handleRunScraper(
-                        src.id as 'amazon' | 'jumia' | 'ultrapc' | 'authorized_catalog'
-                      )
-                    }
-                  >
-                    <Play className="h-3.5 w-3.5" />
-                    {runningSource === src.id
-                      ? lang === 'fr'
-                        ? 'En cours…'
-                        : 'Running…'
-                      : !src.isExecutable
+                  <div className="flex items-center gap-2">
+                    {activeOnThisSource && src.activeJobId && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          void monitor.inspectJobById(src.activeJobId!);
+                        }}
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        {lang === 'fr' ? `Suivre #${src.activeJobId}` : `Watch #${src.activeJobId}`}
+                      </Button>
+                    )}
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={
+                        startingSource === src.id || activeOnThisSource || isBlockedSource
+                      }
+                      onClick={() => handleRunScraper(src.id as ScrapingSourceId)}
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                      {activeOnThisSource || startingSource === src.id
                         ? lang === 'fr'
-                          ? 'Tester politique'
-                          : 'Check policy'
-                        : lang === 'fr'
-                          ? 'Collecter'
-                          : 'Run'}
-                  </Button>
+                          ? 'En cours…'
+                          : 'Running…'
+                        : isBlockedSource
+                          ? 'BLOCKED'
+                          : 'Run Scraping'}
+                    </Button>
+                  </div>
                 </div>
               </CardContent>
             </Card>
@@ -338,11 +422,12 @@ export function DataSourcesPage({
                     <th className="py-2.5 px-4 font-medium text-right">Durée</th>
                     <th className="py-2.5 px-4 font-medium">Démarré</th>
                     <th className="py-2.5 px-4 font-medium">Notes / Erreurs</th>
+                    <th className="py-2.5 px-4 font-medium text-right">Flux</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-subtle)] text-xs">
                   {jobs.map((j) => (
-                    <tr key={j.id}>
+                    <tr key={j.id} className={monitor.job?.id === j.id ? 'bg-[#6366F1]/5' : undefined}>
                       <td className="py-2.5 px-4 font-mono">#{j.id}</td>
                       <td className="py-2.5 px-4 font-medium">{j.source}</td>
                       <td className="py-2.5 px-4 font-mono">
@@ -362,6 +447,18 @@ export function DataSourcesPage({
                       </td>
                       <td className="py-2.5 px-4 text-[var(--text-secondary)] max-w-md truncate">
                         {j.errors ?? '—'}
+                      </td>
+                      <td className="py-2.5 px-4 text-right">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            void monitor.inspectJobById(j.id);
+                          }}
+                        >
+                          <Eye className="h-3 w-3" />
+                          {lang === 'fr' ? 'Inspecter' : 'Inspect'}
+                        </Button>
                       </td>
                     </tr>
                   ))}

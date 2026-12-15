@@ -286,11 +286,33 @@ class ScrapingJobCreate(BaseModel):
     source: str = Field(pattern="^(amazon|jumia|ultrapc|authorized_catalog)$")
     target_url: Optional[str] = Field(default=None, max_length=512)
     max_pages: int = Field(default=1, ge=1, le=5)
+    async_mode: bool = False
 
     @field_validator("target_url")
     @classmethod
     def check_target_url(cls, value: Optional[str]) -> Optional[str]:
         return _validate_http_url(value)
+
+
+class ScrapingJobProgressOut(BaseModel):
+    current: int = 0
+    total: Optional[int] = None
+    measurable: bool = False
+    pct: Optional[float] = None
+
+
+class ScrapingJobEventOut(BaseModel):
+    seq: int
+    event: str
+    job_id: int
+    source: str
+    status: str
+    monitor_status: str
+    timestamp: datetime
+    activity: str
+    counters: dict
+    progress: dict
+    data: dict = {}
 
 
 class ScrapingJobOut(BaseModel):
@@ -303,14 +325,27 @@ class ScrapingJobOut(BaseModel):
     started_at: datetime
     finished_at: Optional[datetime] = None
     duration_seconds: Optional[float] = None
+    elapsed_seconds: Optional[float] = None
+    heartbeat_at: Optional[datetime] = None
+    last_checked_at: Optional[datetime] = None
     products_collected: int
     products_examined: Optional[int] = None
     prices_detected: Optional[int] = None
     price_changes: Optional[int] = None
     prices_unchanged: Optional[int] = None
     rejected_count: Optional[int] = None
+    verification_writes: Optional[int] = None
+    pages_visited: Optional[int] = None
     error_count: Optional[int] = None
     errors: Optional[str] = None
+    current_activity: Optional[str] = None
+    progress: Optional[ScrapingJobProgressOut] = None
+
+
+class ScrapingJobDetailOut(ScrapingJobOut):
+    last_seq: int = 0
+    events: List[ScrapingJobEventOut] = []
+
 
 
 class DataSourceStatusOut(BaseModel):

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import inspect as pyinspect
 import logging
 import os
 import threading
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
@@ -13,10 +14,18 @@ from sqlalchemy.orm import Session
 from app.core.categories import normalize_category
 from app.core.clock import as_utc, utc_now
 from app.core.config import get_settings
+from app.core.schema_extra import table_columns
 from app.models.price_history import PriceHistory
 from app.models.product import Product
 from app.models.scraping_job import ScrapingJob
-from app.schemas import DashboardRefreshStatusOut, DataSourceStatusOut, ScrapingJobOut
+from app.schemas import (
+    DashboardRefreshStatusOut,
+    DataSourceStatusOut,
+    ScrapingJobDetailOut,
+    ScrapingJobEventOut,
+    ScrapingJobOut,
+    ScrapingJobProgressOut,
+)
 from app.scrapers import (
     AmazonScraper,
     AuthorizedSourceScraper,
@@ -35,6 +44,7 @@ from app.services.monitoring_state import (
 )
 from app.services.price_service import get_or_create_seller, record_price_snapshot
 from app.services.product_service import upsert_product
+from app.services.realtime_events import event_bus
 from app.services.review_service import add_review_if_new
 
 logger = logging.getLogger("smart_ecommerce.scraping_service")
@@ -105,39 +115,80 @@ def recover_stale_running_jobs(db: Session, max_age_minutes: int = 15) -> int:
     )
 
 
-def run_scraping_job(
-    db: Session,
-    source: str,
-    target_url: Optional[str] = None,
-    max_pages: int = 1,
-    incremental: bool = False,
-    deadline_sec: Optional[float] = None,
-    cancel_event: Optional[threading.Event] = None,
-    start_page: Optional[int] = None,
-) -> ScrapingJob:
-    """Exécute une collecte avec timeout global et annulation coopérative.
+def _build_counters_snapshot(
+    *,
+    products_examined: int = 0,
+    prices_detected: int = 0,
+    price_changes: int = 0,
+    prices_unchanged: int = 0,
+    rejected_count: int = 0,
+    verification_writes: int = 0,
+    pages_visited: int = 0,
+) -> Dict[str, int]:
+    return {
+        "products_examined": int(products_examined),
+        "prices_detected": int(prices_detected),
+        "price_changes": int(price_changes),
+        "prices_unchanged": int(prices_unchanged),
+        "rejected_count": int(rejected_count),
+        "verification_writes": int(verification_writes),
+        "pages_visited": int(pages_visited),
+    }
 
-    Le verrou de source reste détenu jusqu'au ``finally`` du thread qui l'a pris :
-    le watchdog demande seulement l'annulation, il ne libère jamais ce verrou.
-    """
+
+def _progress_dict(current: int, total: Optional[int], measurable: bool) -> Dict[str, Any]:
+    if not measurable or not total or total <= 0:
+        return {"current": int(current), "total": None, "measurable": False, "pct": None}
+    bounded = min(int(current), int(total))
+    pct = round((bounded * 100.0) / float(total), 1)
+    return {"current": bounded, "total": int(total), "measurable": True, "pct": pct}
+
+
+def _acquire_source_lock_and_guard(db: Session, source: str) -> threading.Lock:
+    if source not in ("amazon", "jumia", "ultrapc", "authorized_catalog"):
+        raise ValueError(f"Source inconnue: {source}")
 
     lock = get_source_lock(source)
     acquired = lock.acquire(blocking=False)
     if not acquired:
+        runtime = job_runtime.source_runtime_state(source)
+        active_id = (runtime or {}).get("job_id")
+        suffix = f" (job #{active_id})" if active_id else ""
         raise RuntimeError(
-            f"Une collecte est déjà en cours pour la source '{source}'. Exécution simultanée refusée."
+            f"Une collecte est déjà en cours pour la source '{source}'{suffix}. Exécution simultanée refusée."
         )
 
-    cfg = get_settings()
-    timeout_sec = float(
-        deadline_sec if deadline_sec is not None else getattr(cfg, "scraper_job_timeout_sec", 600.0)
-    )
-    timeout_sec = max(1.0, timeout_sec)
-    cancel_event = cancel_event or threading.Event()
-    deadline_at = utc_now() + timedelta(seconds=timeout_sec)
+    try:
+        # Vérifier aussi les jobs marqués 'running' en base (ex. autre worker ou redémarrage récent).
+        running_rows = db.execute(
+            select(ScrapingJob)
+            .where(ScrapingJob.source == source, ScrapingJob.status == "running")
+            .order_by(ScrapingJob.started_at.desc(), ScrapingJob.id.desc())
+        ).scalars().all()
+        if running_rows:
+            recover_stale_running_jobs(db, max_age_minutes=15)
+            still_running = db.execute(
+                select(ScrapingJob)
+                .where(ScrapingJob.source == source, ScrapingJob.status == "running")
+                .order_by(ScrapingJob.started_at.desc(), ScrapingJob.id.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+            if still_running is not None:
+                raise RuntimeError(
+                    f"Une collecte est déjà active en base pour '{source}' (job #{still_running.id})."
+                )
+        return lock
+    except Exception:
+        lock.release()
+        raise
 
-    started_at = utc_now()
-    started_mono = time.monotonic()
+
+def _create_running_job_row(
+    db: Session,
+    source: str,
+    started_at: datetime,
+    deadline_at: datetime,
+) -> ScrapingJob:
     job = ScrapingJob(
         source=source,
         status="running",
@@ -159,11 +210,108 @@ def run_scraping_job(
             "heartbeat_at": started_at,
             "deadline_at": deadline_at,
             "products_examined": 0,
+            "prices_detected": 0,
+            "price_changes": 0,
+            "prices_unchanged": 0,
+            "rejected_count": 0,
+            "verification_writes": 0,
+            "pages_visited": 0,
         },
     )
+    counters = _build_counters_snapshot()
+    event_bus.publish(
+        job_id=job.id,
+        event_type="job_created",
+        source=source,
+        status="running",
+        monitor_status="RUNNING",
+        activity=f"Job #{job.id} créé pour la source {source}",
+        counters=counters,
+        progress=_progress_dict(0, None, False),
+        data={"started_at": started_at.isoformat()},
+        timestamp=started_at,
+        db=db,
+    )
+    db.commit()
+    return job
+
+
+def _execute_job_body(
+    *,
+    db: Session,
+    job: ScrapingJob,
+    source: str,
+    lock: threading.Lock,
+    started_at: datetime,
+    started_mono: float,
+    target_url: Optional[str] = None,
+    max_pages: int = 1,
+    incremental: bool = False,
+    cancel_event: Optional[threading.Event] = None,
+    start_page: Optional[int] = None,
+) -> ScrapingJob:
+    cfg = get_settings()
+    cancel_event = cancel_event or threading.Event()
+    verification_ready = False
+    counters = _build_counters_snapshot()
+    current_activity = f"Démarrage de la collecte {source}"
+
+    def _sync_runtime_progress(
+        phase: str,
+        *,
+        activity: Optional[str] = None,
+        progress_dict: Optional[Dict[str, Any]] = None,
+        persist_db: bool = True,
+    ) -> None:
+        now_ts = utc_now()
+        job_runtime.heartbeat(job.id, phase)
+        if persist_db:
+            job_runtime.update_job_columns(
+                db,
+                job.id,
+                {
+                    "heartbeat_at": now_ts,
+                    "last_checked_at": now_ts,
+                    "products_examined": counters["products_examined"],
+                    "prices_detected": counters["prices_detected"],
+                    "price_changes": counters["price_changes"],
+                    "prices_unchanged": counters["prices_unchanged"],
+                    "rejected_count": counters["rejected_count"],
+                    "verification_writes": counters["verification_writes"],
+                    "pages_visited": counters["pages_visited"],
+                },
+            )
+        record_source_and_job_metrics(
+            source=source,
+            job_id=job.id,
+            metrics={
+                "monitor_status": "RUNNING",
+                "duration_seconds": round(time.monotonic() - started_mono, 2),
+                "current_activity": activity or current_activity,
+                "progress": progress_dict or _progress_dict(0, None, False),
+                "last_checked_at": now_ts.isoformat(),
+                **counters,
+            },
+        )
 
     try:
+        # Réattacher l'instance du thread principal si exécuté dans un worker thread.
+        job = db.get(ScrapingJob, job.id) or job
         job_runtime.heartbeat(job.id, "init")
+        event_bus.publish(
+            job_id=job.id,
+            event_type="job_started",
+            source=source,
+            status="running",
+            monitor_status="RUNNING",
+            activity=f"Initialisation du collecteur {source}",
+            counters=counters,
+            progress=_progress_dict(0, None, False),
+            data={"max_pages": max_pages},
+            db=db,
+        )
+        db.commit()
+
         scraper_kwargs = {
             "timeout_sec": cfg.scraper_request_timeout_sec,
             "min_delay_sec": cfg.scraper_min_delay_sec,
@@ -181,7 +329,6 @@ def run_scraping_job(
         else:
             raise ValueError(f"Source inconnue: {source}")
 
-        # Rotation de couverture : optionnelle, jamais agressive par défaut.
         resolved_start_page = start_page or 1
         if start_page is None and getattr(cfg, "scraper_page_rotation_enabled", False):
             previous_runs = db.execute(
@@ -189,45 +336,197 @@ def run_scraping_job(
             ).scalar_one()
             resolved_start_page = (int(previous_runs) % max(1, int(max_pages))) + 1
 
-        job_runtime.heartbeat(job.id, "fetch")
+        def _on_scraper_event(ev: Dict[str, Any]) -> None:
+            nonlocal current_activity
+            ev_type = ev.get("type")
+            if ev_type == "page_visited":
+                counters["pages_visited"] = int(ev.get("pages_visited", counters["pages_visited"] + 1))
+                url_visited = str(ev.get("url") or "")
+                items_found = int(ev.get("items_found", 0))
+                current_activity = (
+                    f"Page {counters['pages_visited']} visitée ({items_found} fiche(s) détectée(s))"
+                )
+                _sync_runtime_progress(
+                    f"fetch:page_{counters['pages_visited']}",
+                    activity=current_activity,
+                    progress_dict=_progress_dict(0, None, False),
+                    persist_db=True,
+                )
+                event_bus.publish(
+                    job_id=job.id,
+                    event_type="page_visited",
+                    source=source,
+                    status="running",
+                    monitor_status="RUNNING",
+                    activity=current_activity,
+                    counters=counters,
+                    progress=_progress_dict(0, None, False),
+                    data={
+                        "url": url_visited,
+                        "page_number": counters["pages_visited"],
+                        "items_found": items_found,
+                        "http_status": ev.get("http_status"),
+                    },
+                    db=db,
+                )
+                db.commit()
+            elif ev_type == "warning":
+                msg = str(ev.get("message") or "Avertissement durant la collecte.")
+                current_activity = msg
+                event_bus.publish(
+                    job_id=job.id,
+                    event_type="warning",
+                    source=source,
+                    status="running",
+                    monitor_status="RUNNING",
+                    activity=msg,
+                    counters=counters,
+                    progress=_progress_dict(0, None, False),
+                    data={"url": ev.get("url"), "http_status": ev.get("http_status")},
+                    db=db,
+                )
+                db.commit()
+            elif ev_type == "error":
+                msg = str(ev.get("message") or "Erreur réseau ou source.")
+                current_activity = msg
+                event_bus.publish(
+                    job_id=job.id,
+                    event_type="error",
+                    source=source,
+                    status="running",
+                    monitor_status="RUNNING",
+                    activity=msg,
+                    counters=counters,
+                    progress=_progress_dict(0, None, False),
+                    data={"url": ev.get("url"), "http_status": ev.get("http_status")},
+                    db=db,
+                )
+                db.commit()
+
+        current_activity = f"Collecte HTTP en cours sur {source}"
+        _sync_runtime_progress("fetch", activity=current_activity, persist_db=True)
+
         scrape_kwargs: Dict[str, Any] = {
             "target_url": target_url,
             "max_pages": max_pages,
             "start_page": resolved_start_page,
+            "progress_callback": _on_scraper_event,
         }
         if source == "jumia":
             scrape_kwargs["fetch_reviews"] = not incremental
         elif source == "authorized_catalog" and getattr(cfg, "scraper_use_playwright", False):
             scrape_kwargs["use_playwright"] = True
-        # N'envoyer que les arguments réellement acceptés (scrapers de test inclus).
-        import inspect as pyinspect
 
         accepted = pyinspect.signature(scraper.scrape).parameters
         result: ScrapeResult = scraper.scrape(
             **{k: v for k, v in scrape_kwargs.items() if k in accepted}
         )
-        job_runtime.heartbeat(job.id, "validate")
 
+        # Certains scrapers de test ou Amazon ne passent pas par _on_scraper_event
+        if result.pages_visited > counters["pages_visited"]:
+            counters["pages_visited"] = int(result.pages_visited)
+        counters["rejected_count"] = int(result.rejected_count)
+
+        if source == "amazon" or result.status == "blocked_policy":
+            for err_txt in result.errors:
+                event_bus.publish(
+                    job_id=job.id,
+                    event_type="warning",
+                    source=source,
+                    status="running",
+                    monitor_status="BLOCKED",
+                    activity=err_txt,
+                    counters=counters,
+                    progress=_progress_dict(0, None, False),
+                    data={"policy": "PA-API_REQUIRED"},
+                    db=db,
+                )
+        elif result.errors and not result.products:
+            # S'assurer qu'au moins un événement error est tracé pour les scrapers sans callback
+            has_error_ev = any(
+                ev.get("event") == "error" for ev in event_bus.get_events(job.id, db=db)
+            )
+            if not has_error_ev:
+                for err_txt in result.errors:
+                    event_bus.publish(
+                        job_id=job.id,
+                        event_type="error",
+                        source=source,
+                        status="running",
+                        monitor_status="ERROR",
+                        activity=err_txt,
+                        counters=counters,
+                        progress=_progress_dict(0, None, False),
+                        data={"http_status": result.http_status},
+                        db=db,
+                    )
+
+        job_runtime.heartbeat(job.id, "validate")
         persisted_count = 0
-        prices_detected = 0
-        price_changes = 0
-        prices_unchanged = 0
-        verification_writes = 0
         verification_ready = verification_service.is_enabled(db)
         if not verification_ready:
-            logger.warning(
+            warn_verif = (
                 "Table verification_observations absente : les vérifications ne sont pas "
                 "persistées en Neon. Appliquer la migration additive approuvée."
             )
+            logger.warning(warn_verif)
+            event_bus.publish(
+                job_id=job.id,
+                event_type="warning",
+                source=source,
+                status="running",
+                monitor_status="RUNNING",
+                activity=warn_verif,
+                counters=counters,
+                progress=_progress_dict(0, len(result.products) or None, bool(result.products)),
+                db=db,
+            )
+
+        if counters["rejected_count"] > 0:
+            event_bus.publish(
+                job_id=job.id,
+                event_type="warning",
+                source=source,
+                status="running",
+                monitor_status="RUNNING",
+                activity=f"{counters['rejected_count']} fiche(s) rejetée(s) lors de la validation.",
+                counters=counters,
+                progress=_progress_dict(0, len(result.products) or None, bool(result.products)),
+                data={"reasons": result.rejection_reasons[:5]},
+                db=db,
+            )
+
+        total_items = len(result.products)
         latest_change_at: Optional[datetime] = None
+        flush_step = 1 if total_items <= 25 else 5
 
         for index, item in enumerate(result.products, start=1):
             if cancel_event.is_set():
                 raise CancelledByWatchdog(
                     "Annulation coopérative pendant la validation des produits."
                 )
-            if index % 10 == 0:
-                job_runtime.heartbeat(job.id, f"persist:{index}")
+
+            counters["products_examined"] += 1
+            item_progress = _progress_dict(index, total_items, total_items > 0)
+            current_activity = f"Analyse de {item.name[:80]} ({index}/{total_items})"
+
+            event_bus.publish(
+                job_id=job.id,
+                event_type="product_examined",
+                source=source,
+                status="running",
+                monitor_status="RUNNING",
+                activity=current_activity,
+                counters=counters,
+                progress=item_progress,
+                data={
+                    "name": item.name,
+                    "model_ref": item.model_ref,
+                    "source_url": item.source_url,
+                },
+                db=db,
+            )
+
             product = upsert_product(
                 db=db,
                 name=item.name,
@@ -269,17 +568,57 @@ def run_scraping_job(
                 source_url=item.source_url,
                 verification_status=item.verification_status,
             )
-            prices_detected += 1
+
+            counters["prices_detected"] += 1
+            event_bus.publish(
+                job_id=job.id,
+                event_type="price_detected",
+                source=source,
+                status="running",
+                monitor_status="RUNNING",
+                activity=f"Prix détecté pour {item.name[:60]} : {item.price:.2f} {item.currency}",
+                counters=counters,
+                progress=item_progress,
+                data={
+                    "product_id": product.id,
+                    "model_ref": item.model_ref,
+                    "price": float(item.price),
+                    "currency": item.currency,
+                    "availability": item.availability,
+                },
+                db=db,
+            )
+
             if created:
                 if had_existing_price:
-                    price_changes += 1
+                    counters["price_changes"] += 1
+                    event_bus.publish(
+                        job_id=job.id,
+                        event_type="price_changed",
+                        source=source,
+                        status="running",
+                        monitor_status="RUNNING",
+                        activity=(
+                            f"Variation de prix pour {item.name[:55]} : "
+                            f"{previous_price:.2f} → {item.price:.2f} {item.currency}"
+                        ),
+                        counters=counters,
+                        progress=item_progress,
+                        data={
+                            "product_id": product.id,
+                            "model_ref": item.model_ref,
+                            "previous_price": previous_price,
+                            "new_price": float(item.price),
+                            "currency": item.currency,
+                        },
+                        db=db,
+                    )
                 if latest_change_at is None or entry.collected_at > latest_change_at:
                     latest_change_at = entry.collected_at
             else:
-                prices_unchanged += 1
+                counters["prices_unchanged"] += 1
 
-            # Trace de vérification persistée même pour un prix inchangé.
-            if verification_service.record_observation(
+            comparison_res = verification_service.record_observation(
                 db=db,
                 product_id=product.id,
                 seller_id=seller.id,
@@ -294,8 +633,28 @@ def run_scraping_job(
                 source_url=item.source_url,
                 source_status=result.status,
                 job_id=job.id,
-            ) is not None:
-                verification_writes += 1
+            )
+            if comparison_res is not None:
+                counters["verification_writes"] += 1
+                event_bus.publish(
+                    job_id=job.id,
+                    event_type="observation_persisted",
+                    source=source,
+                    status="running",
+                    monitor_status="RUNNING",
+                    activity=(
+                        f"Observation enregistrée pour {item.model_ref} ({comparison_res})"
+                    ),
+                    counters=counters,
+                    progress=item_progress,
+                    data={
+                        "product_id": product.id,
+                        "model_ref": item.model_ref,
+                        "comparison_result": comparison_res,
+                        "verification_writes": counters["verification_writes"],
+                    },
+                    db=db,
+                )
 
             for rev in item.reviews:
                 add_review_if_new(
@@ -313,6 +672,21 @@ def run_scraping_job(
                 )
             persisted_count += 1
 
+            if index % flush_step == 0 or index == total_items:
+                job.products_collected = persisted_count
+                db.commit()
+                _sync_runtime_progress(
+                    f"persist:{index}",
+                    activity=current_activity,
+                    progress_dict=item_progress,
+                    persist_db=True,
+                )
+
+        if counters["products_examined"] < max(result.examined_count, persisted_count + counters["rejected_count"]):
+            counters["products_examined"] = max(
+                result.examined_count, persisted_count + counters["rejected_count"]
+            )
+
         finished_at = utc_now()
         duration_sec = round(time.monotonic() - started_mono, 2)
         raw_status = (result.status or "completed").strip().lower()
@@ -321,35 +695,45 @@ def run_scraping_job(
             notes.append(
                 "Vérifications non persistées en Neon : migration additive en attente d'approbation."
             )
-        if raw_status == "completed" and not result.errors and verification_ready:
+
+        db_writes_confirmed = (
+            (counters["verification_writes"] >= persisted_count) if verification_ready else False
+        )
+        if raw_status == "completed" and not result.errors and verification_ready and db_writes_confirmed:
             final_status = "completed"
         elif raw_status in ("completed", "partial_success"):
             final_status = "partial_success"
         else:
             final_status = raw_status
+
         job.status = final_status
         job.products_collected = persisted_count
         job.errors = "\n".join(notes) if notes else None
         job.finished_at = finished_at
         db.commit()
         db.refresh(job)
-        job_runtime.update_job_columns(
+
+        # Confirmation effective des écritures avant de publier SUCCESS.
+        cols_updated = job_runtime.update_job_columns(
             db,
             job.id,
             {
                 "status": final_status,
                 "finished_at": finished_at,
                 "heartbeat_at": finished_at,
-                "products_examined": max(result.examined_count, persisted_count + result.rejected_count),
-                "prices_detected": prices_detected,
-                "price_changes": price_changes,
-                "prices_unchanged": prices_unchanged,
-                "rejected_count": result.rejected_count,
-                "verification_writes": verification_writes,
+                "products_examined": counters["products_examined"],
+                "prices_detected": counters["prices_detected"],
+                "price_changes": counters["price_changes"],
+                "prices_unchanged": counters["prices_unchanged"],
+                "rejected_count": counters["rejected_count"],
+                "verification_writes": counters["verification_writes"],
                 "last_checked_at": finished_at,
-                "pages_visited": result.pages_visited,
+                "pages_visited": counters["pages_visited"],
             },
         )
+        if final_status == "completed" and not cols_updated and table_columns(db, "scraping_jobs"):
+            # Colonne optionnelle absente sur schéma minimal : ok si commit ORM a réussi.
+            pass
 
         enabled, _, _ = cfg.get_source_schedule(source)
         monitor_status = _map_monitor_status(
@@ -358,24 +742,35 @@ def run_scraping_job(
             is_executable=(source != "amazon"),
             is_running_now=False,
         )
+        final_progress = (
+            _progress_dict(total_items, total_items, True)
+            if total_items > 0
+            else _progress_dict(counters["pages_visited"], None, False)
+        )
         prev_source_meta = get_source_metrics(source)
+        completion_activity = (
+            f"Collecte terminée ({monitor_status}) · {counters['products_examined']} examinés, "
+            f"{counters['verification_writes']} vérifications persistées"
+        )
         record_source_and_job_metrics(
             source=source,
             job_id=job.id,
             metrics={
                 "monitor_status": monitor_status,
                 "duration_seconds": duration_sec,
-                "products_examined": max(result.examined_count, persisted_count + result.rejected_count),
-                "prices_detected": prices_detected,
-                "price_changes": price_changes,
-                "prices_unchanged": prices_unchanged,
-                "rejected_count": result.rejected_count,
+                "products_examined": counters["products_examined"],
+                "prices_detected": counters["prices_detected"],
+                "price_changes": counters["price_changes"],
+                "prices_unchanged": counters["prices_unchanged"],
+                "rejected_count": counters["rejected_count"],
                 "error_count": len(result.errors),
                 "http_status": result.http_status,
-                "verification_writes": verification_writes,
-                "pages_visited": result.pages_visited,
+                "verification_writes": counters["verification_writes"],
+                "pages_visited": counters["pages_visited"],
                 "start_page": resolved_start_page,
                 "verification_persisted": verification_ready,
+                "current_activity": completion_activity,
+                "progress": final_progress,
                 "last_checked_at": finished_at.isoformat(),
                 "last_changed_at": (
                     latest_change_at.isoformat()
@@ -384,11 +779,31 @@ def run_scraping_job(
                 ),
             },
         )
+        event_bus.publish(
+            job_id=job.id,
+            event_type="job_completed",
+            source=source,
+            status=final_status,
+            monitor_status=monitor_status,
+            activity=completion_activity,
+            counters=counters,
+            progress=final_progress,
+            data={
+                "duration_seconds": duration_sec,
+                "products_collected": persisted_count,
+                "verification_persisted": verification_ready,
+                "errors": notes,
+            },
+            timestamp=finished_at,
+            db=db,
+        )
+        db.commit()
         return job
 
     except CancelledByWatchdog as exc:
         db.rollback()
         finished_at = utc_now()
+        duration_sec = round(time.monotonic() - started_mono, 2)
         failed_job = db.get(ScrapingJob, job.id) or job
         failed_job.status = "interrupted"
         failed_job.errors = str(exc)
@@ -398,33 +813,69 @@ def run_scraping_job(
         job_runtime.update_job_columns(
             db,
             job.id,
-            {"status": "interrupted", "finished_at": finished_at, "heartbeat_at": finished_at},
+            {
+                "status": "interrupted",
+                "finished_at": finished_at,
+                "heartbeat_at": finished_at,
+                "products_examined": counters["products_examined"],
+                "prices_detected": counters["prices_detected"],
+                "price_changes": counters["price_changes"],
+                "prices_unchanged": counters["prices_unchanged"],
+                "rejected_count": counters["rejected_count"],
+                "verification_writes": counters["verification_writes"],
+                "pages_visited": counters["pages_visited"],
+            },
         )
         record_source_and_job_metrics(
             source=source,
             job_id=job.id,
             metrics={
                 "monitor_status": "STALLED",
-                "duration_seconds": round(time.monotonic() - started_mono, 2),
-                "products_examined": 0,
-                "prices_detected": 0,
-                "price_changes": 0,
-                "prices_unchanged": 0,
-                "rejected_count": 0,
+                "duration_seconds": duration_sec,
                 "error_count": 1,
+                "current_activity": str(exc),
                 "last_checked_at": finished_at.isoformat(),
-                "verification_persisted": verification_ready if "verification_ready" in locals() else False,
+                "verification_persisted": verification_ready,
+                **counters,
             },
         )
+        event_bus.publish(
+            job_id=job.id,
+            event_type="error",
+            source=source,
+            status="interrupted",
+            monitor_status="STALLED",
+            activity=str(exc),
+            counters=counters,
+            progress=_progress_dict(0, None, False),
+            timestamp=finished_at,
+            db=db,
+        )
+        event_bus.publish(
+            job_id=job.id,
+            event_type="job_completed",
+            source=source,
+            status="interrupted",
+            monitor_status="STALLED",
+            activity=f"Collecte interrompue : {exc}",
+            counters=counters,
+            progress=_progress_dict(0, None, False),
+            data={"duration_seconds": duration_sec, "errors": [str(exc)]},
+            timestamp=finished_at,
+            db=db,
+        )
+        db.commit()
         logger.warning("Job #%s interrompu proprement : %s", job.id, exc)
         return failed_job
     except Exception as exc:
         logger.exception("Erreur lors du job de collecte '%s'", source)
         db.rollback()
         finished_at = utc_now()
+        duration_sec = round(time.monotonic() - started_mono, 2)
+        err_detail = f"{type(exc).__name__}: échec de l'exécution du job de collecte."
         failed_job = db.get(ScrapingJob, job.id) or job
         failed_job.status = "failed"
-        failed_job.errors = f"{type(exc).__name__}: échec de l'exécution du job de collecte."
+        failed_job.errors = err_detail
         failed_job.finished_at = finished_at
         db.add(failed_job)
         db.commit()
@@ -432,7 +883,18 @@ def run_scraping_job(
         job_runtime.update_job_columns(
             db,
             job.id,
-            {"status": "failed", "finished_at": finished_at, "heartbeat_at": finished_at},
+            {
+                "status": "failed",
+                "finished_at": finished_at,
+                "heartbeat_at": finished_at,
+                "products_examined": counters["products_examined"],
+                "prices_detected": counters["prices_detected"],
+                "price_changes": counters["price_changes"],
+                "prices_unchanged": counters["prices_unchanged"],
+                "rejected_count": counters["rejected_count"],
+                "verification_writes": counters["verification_writes"],
+                "pages_visited": counters["pages_visited"],
+            },
         )
 
         prev_source_meta = get_source_metrics(source)
@@ -441,23 +903,290 @@ def run_scraping_job(
             job_id=failed_job.id,
             metrics={
                 "monitor_status": "ERROR",
-                "duration_seconds": round(time.monotonic() - started_mono, 2),
-                "products_examined": 0,
-                "prices_detected": 0,
-                "price_changes": 0,
-                "prices_unchanged": 0,
-                "rejected_count": 0,
+                "duration_seconds": duration_sec,
                 "error_count": 1,
+                "current_activity": err_detail,
                 "last_checked_at": finished_at.isoformat(),
                 "last_changed_at": prev_source_meta.get("last_changed_at"),
+                **counters,
             },
         )
+        event_bus.publish(
+            job_id=failed_job.id,
+            event_type="error",
+            source=source,
+            status="failed",
+            monitor_status="ERROR",
+            activity=err_detail,
+            counters=counters,
+            progress=_progress_dict(0, None, False),
+            data={"exception": type(exc).__name__},
+            timestamp=finished_at,
+            db=db,
+        )
+        event_bus.publish(
+            job_id=failed_job.id,
+            event_type="job_completed",
+            source=source,
+            status="failed",
+            monitor_status="ERROR",
+            activity=err_detail,
+            counters=counters,
+            progress=_progress_dict(0, None, False),
+            data={"duration_seconds": duration_sec, "errors": [err_detail]},
+            timestamp=finished_at,
+            db=db,
+        )
+        db.commit()
         return failed_job
     finally:
-        # Le verrou n'est relâché que par le thread qui l'a acquis et qui a
-        # terminé ses écritures. Aucun watchdog ne le libère à sa place.
         job_runtime.unregister_job(job.id)
         lock.release()
+
+
+def run_scraping_job(
+    db: Session,
+    source: str,
+    target_url: Optional[str] = None,
+    max_pages: int = 1,
+    incremental: bool = False,
+    deadline_sec: Optional[float] = None,
+    cancel_event: Optional[threading.Event] = None,
+    start_page: Optional[int] = None,
+) -> ScrapingJob:
+    """Exécute une collecte synchrone avec timeout global et annulation coopérative."""
+
+    lock = _acquire_source_lock_and_guard(db, source)
+    cfg = get_settings()
+    timeout_sec = max(
+        1.0,
+        float(deadline_sec if deadline_sec is not None else getattr(cfg, "scraper_job_timeout_sec", 600.0)),
+    )
+    deadline_at = utc_now() + timedelta(seconds=timeout_sec)
+    started_at = utc_now()
+    started_mono = time.monotonic()
+
+    try:
+        job = _create_running_job_row(db, source, started_at, deadline_at)
+    except Exception:
+        lock.release()
+        raise
+
+    return _execute_job_body(
+        db=db,
+        job=job,
+        source=source,
+        lock=lock,
+        started_at=started_at,
+        started_mono=started_mono,
+        target_url=target_url,
+        max_pages=max_pages,
+        incremental=incremental,
+        cancel_event=cancel_event,
+        start_page=start_page,
+    )
+
+
+def start_scraping_job_async(
+    db: Session,
+    session_factory: Callable[[], Session],
+    source: str,
+    target_url: Optional[str] = None,
+    max_pages: int = 1,
+    incremental: bool = False,
+    deadline_sec: Optional[float] = None,
+    start_page: Optional[int] = None,
+) -> ScrapingJobOut:
+    """Crée le job en base, émet `job_created`, puis exécute la collecte en arrière-plan."""
+
+    lock = _acquire_source_lock_and_guard(db, source)
+    cfg = get_settings()
+    timeout_sec = max(
+        1.0,
+        float(deadline_sec if deadline_sec is not None else getattr(cfg, "scraper_job_timeout_sec", 600.0)),
+    )
+    deadline_at = utc_now() + timedelta(seconds=timeout_sec)
+    started_at = utc_now()
+    started_mono = time.monotonic()
+
+    try:
+        job = _create_running_job_row(db, source, started_at, deadline_at)
+    except Exception:
+        lock.release()
+        raise
+
+    job_id = int(job.id)
+    job_snapshot = enrich_scraping_job(db, job)
+
+    def _worker() -> None:
+        worker_db = session_factory()
+        try:
+            _execute_job_body(
+                db=worker_db,
+                job=job,
+                source=source,
+                lock=lock,
+                started_at=started_at,
+                started_mono=started_mono,
+                target_url=target_url,
+                max_pages=max_pages,
+                incremental=incremental,
+                start_page=start_page,
+            )
+        finally:
+            worker_db.close()
+
+    thread = threading.Thread(
+        target=_worker,
+        name=f"scrape-{source}-{job_id}",
+        daemon=True,
+    )
+    thread.start()
+    return job_snapshot
+
+
+def _read_job_extra_columns(db: Session, job_ids: List[int]) -> Dict[int, Dict[str, Any]]:
+    if not job_ids:
+        return {}
+    cols = table_columns(db, "scraping_jobs")
+    wanted = [
+        c
+        for c in (
+            "heartbeat_at",
+            "last_checked_at",
+            "products_examined",
+            "prices_detected",
+            "price_changes",
+            "prices_unchanged",
+            "rejected_count",
+            "verification_writes",
+            "pages_visited",
+        )
+        if c in cols
+    ]
+    if not wanted:
+        return {}
+    col_sql = ", ".join(wanted)
+    placeholders = ", ".join(f":id_{idx}" for idx in range(len(job_ids)))
+    params = {f"id_{idx}": int(jid) for idx, jid in enumerate(job_ids)}
+    rows = db.execute(
+        text(f"SELECT id, {col_sql} FROM scraping_jobs WHERE id IN ({placeholders})"),
+        params,
+    ).mappings().all()
+    return {int(r["id"]): dict(r) for r in rows}
+
+
+def _parse_dt_or_none(value: Any) -> Optional[datetime]:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return _to_utc(value)
+    try:
+        return _to_utc(datetime.fromisoformat(str(value).replace("Z", "+00:00")))
+    except ValueError:
+        return None
+
+
+def enrich_scraping_job(
+    db: Session,
+    job: ScrapingJob,
+    extra_cols: Optional[Dict[str, Any]] = None,
+) -> ScrapingJobOut:
+    meta = get_job_metrics(job.id)
+    live_state = event_bus.get_latest_state(job.id)
+    runtime = job_runtime.get_job_runtime(job.id)
+    db_extra = (
+        extra_cols
+        if extra_cols is not None
+        else _read_job_extra_columns(db, [job.id]).get(job.id, {})
+    )
+
+    s_dt = _to_utc(job.started_at) or utc_now()
+    f_dt = _to_utc(job.finished_at)
+    duration = meta.get("duration_seconds")
+    if duration is None and f_dt is not None:
+        duration = round(max(0.0, (f_dt - s_dt).total_seconds()), 2)
+    elapsed_end = f_dt if f_dt is not None else utc_now()
+    elapsed_sec = round(max(0.0, (elapsed_end - s_dt).total_seconds()), 1)
+
+    is_running_now = job.status == "running" and (
+        job_runtime.job_is_live_here(job.id)
+        or (runtime is not None and job_runtime.is_pid_alive(runtime.get("owner_pid")))
+    )
+    monitor_status = (
+        (live_state or {}).get("monitor_status")
+        or meta.get("monitor_status")
+        or _map_monitor_status(
+            job.status,
+            enabled=True,
+            is_executable=(job.source != "amazon"),
+            is_running_now=is_running_now,
+            runtime_state=job_runtime.source_runtime_state(job.source)
+            if job.status == "running"
+            else None,
+        )
+    )
+    if job.status != "running":
+        monitor_status = _map_monitor_status(
+            job.status,
+            enabled=True,
+            is_executable=(job.source != "amazon"),
+            is_running_now=False,
+        )
+
+    live_counters = (live_state or {}).get("counters") or {}
+    hb_dt = (
+        _parse_dt_or_none((live_state or {}).get("heartbeat_at"))
+        or _parse_dt_or_none((runtime or {}).get("heartbeat_at"))
+        or _parse_dt_or_none(db_extra.get("heartbeat_at"))
+    )
+    last_checked = _parse_dt_or_none(db_extra.get("last_checked_at")) or f_dt
+
+    raw_prog = (live_state or {}).get("progress") or meta.get("progress")
+    progress_out = (
+        ScrapingJobProgressOut(
+            current=int(raw_prog.get("current", 0)),
+            total=raw_prog.get("total"),
+            measurable=bool(raw_prog.get("measurable", False)),
+            pct=raw_prog.get("pct"),
+        )
+        if isinstance(raw_prog, dict)
+        else ScrapingJobProgressOut(current=0, total=None, measurable=False, pct=None)
+    )
+
+    def _pick_counter(name: str, fallback: Optional[int] = None) -> Optional[int]:
+        if name in live_counters and live_counters[name] is not None:
+            return int(live_counters[name])
+        if db_extra.get(name) is not None:
+            return int(db_extra[name])
+        if meta.get(name) is not None:
+            return int(meta[name])
+        return fallback
+
+    return ScrapingJobOut(
+        id=job.id,
+        source=job.source,
+        status=job.status,
+        monitor_status=monitor_status,
+        started_at=job.started_at,
+        finished_at=job.finished_at,
+        duration_seconds=duration,
+        elapsed_seconds=elapsed_sec,
+        heartbeat_at=hb_dt,
+        last_checked_at=last_checked,
+        products_collected=job.products_collected,
+        products_examined=_pick_counter("products_examined", job.products_collected),
+        prices_detected=_pick_counter("prices_detected"),
+        price_changes=_pick_counter("price_changes"),
+        prices_unchanged=_pick_counter("prices_unchanged"),
+        rejected_count=_pick_counter("rejected_count"),
+        verification_writes=_pick_counter("verification_writes"),
+        pages_visited=_pick_counter("pages_visited"),
+        error_count=meta.get("error_count", 1 if job.errors else 0),
+        errors=job.errors,
+        current_activity=(live_state or {}).get("activity") or meta.get("current_activity"),
+        progress=progress_out,
+    )
 
 
 def list_scraping_jobs(db: Session, limit: int = 25) -> List[ScrapingJob]:
@@ -472,40 +1201,57 @@ def list_scraping_jobs(db: Session, limit: int = 25) -> List[ScrapingJob]:
 
 def list_scraping_jobs_enriched(db: Session, limit: int = 25) -> List[ScrapingJobOut]:
     jobs = list_scraping_jobs(db, limit=limit)
-    results: List[ScrapingJobOut] = []
-    for j in jobs:
-        meta = get_job_metrics(j.id)
-        duration = meta.get("duration_seconds")
-        if duration is None and j.finished_at and j.started_at:
-            s_dt = j.started_at.replace(tzinfo=timezone.utc) if j.started_at.tzinfo is None else j.started_at.astimezone(timezone.utc)
-            f_dt = j.finished_at.replace(tzinfo=timezone.utc) if j.finished_at.tzinfo is None else j.finished_at.astimezone(timezone.utc)
-            duration = round(max(0.0, (f_dt - s_dt).total_seconds()), 2)
-        results.append(
-            ScrapingJobOut(
-                id=j.id,
-                source=j.source,
-                status=j.status,
-                monitor_status=meta.get("monitor_status")
-                or _map_monitor_status(
-                    j.status,
-                    enabled=True,
-                    is_executable=(j.source != "amazon"),
-                    is_running_now=(j.status == "running"),
-                ),
-                started_at=j.started_at,
-                finished_at=j.finished_at,
-                duration_seconds=duration,
-                products_collected=j.products_collected,
-                products_examined=meta.get("products_examined"),
-                prices_detected=meta.get("prices_detected"),
-                price_changes=meta.get("price_changes"),
-                prices_unchanged=meta.get("prices_unchanged"),
-                rejected_count=meta.get("rejected_count"),
-                error_count=meta.get("error_count", 1 if j.errors else 0),
-                errors=j.errors,
-            )
+    extra_map = _read_job_extra_columns(db, [j.id for j in jobs])
+    return [enrich_scraping_job(db, j, extra_cols=extra_map.get(j.id, {})) for j in jobs]
+
+
+def list_active_scraping_jobs(db: Session) -> List[ScrapingJobOut]:
+    jobs = (
+        db.execute(
+            select(ScrapingJob)
+            .where(ScrapingJob.status == "running")
+            .order_by(ScrapingJob.started_at.desc(), ScrapingJob.id.desc())
         )
-    return results
+        .scalars()
+        .all()
+    )
+    extra_map = _read_job_extra_columns(db, [j.id for j in jobs])
+    return [enrich_scraping_job(db, j, extra_cols=extra_map.get(j.id, {})) for j in jobs]
+
+
+def get_scraping_job_detail(
+    db: Session,
+    job_id: int,
+    after_seq: int = 0,
+) -> Optional[ScrapingJobDetailOut]:
+    job = db.get(ScrapingJob, int(job_id))
+    if job is None:
+        return None
+    base = enrich_scraping_job(db, job)
+    events_raw = event_bus.get_events(job.id, after_seq=after_seq, db=db)
+    all_events = event_bus.get_events(job.id, after_seq=0, db=db)
+    last_seq = max((int(ev.get("seq", 0)) for ev in all_events), default=0)
+    events_out = [
+        ScrapingJobEventOut(
+            seq=int(ev["seq"]),
+            event=str(ev["event"]),
+            job_id=int(ev["job_id"]),
+            source=str(ev["source"]),
+            status=str(ev.get("status") or job.status),
+            monitor_status=str(ev.get("monitor_status") or base.monitor_status or "RUNNING"),
+            timestamp=_parse_dt_or_none(ev.get("timestamp")) or utc_now(),
+            activity=str(ev.get("activity") or ""),
+            counters=dict(ev.get("counters") or {}),
+            progress=dict(ev.get("progress") or {}),
+            data=dict(ev.get("data") or {}),
+        )
+        for ev in events_raw
+    ]
+    return ScrapingJobDetailOut(
+        **base.model_dump(),
+        last_seq=last_seq,
+        events=events_out,
+    )
 
 
 def get_data_sources_status(

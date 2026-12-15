@@ -14,9 +14,13 @@ export const DEFAULT_API_CONFIG: ApiClientConfig = {
 };
 
 export class BackendConnectionError extends Error {
-  constructor(message: string) {
+  status?: number;
+  activeJobId?: number | null;
+  constructor(message: string, status?: number, activeJobId?: number | null) {
     super(message);
     this.name = 'BackendConnectionError';
+    this.status = status;
+    this.activeJobId = activeJobId;
   }
 }
 
@@ -24,7 +28,7 @@ export function normalizeBackendApiUrl(rawUrl?: string): string {
   const trimmed = (rawUrl || '').trim();
   if (!trimmed) return DEFAULT_API_CONFIG.baseUrl;
 
-  if (/^https?:\/\/(localhost|127\.0\.0\.1):8000(\/api\/v1)?\/?$/i.test(trimmed)) {
+  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/api\/v1)?\/?$/i.test(trimmed)) {
     return '/api/v1';
   }
 
@@ -62,13 +66,15 @@ export async function apiRequest<T>(
 
     if (!response.ok) {
       let detail = response.statusText;
+      let activeJobId: number | null | undefined;
       try {
-        const body = (await response.json()) as { detail?: string };
+        const body = (await response.json()) as { detail?: string; active_job_id?: number | null };
         if (body?.detail) detail = body.detail;
+        if (body?.active_job_id !== undefined) activeJobId = body.active_job_id;
       } catch {
         // ignore non-JSON error body
       }
-      throw new BackendConnectionError(`HTTP ${response.status} — ${detail}`);
+      throw new BackendConnectionError(`HTTP ${response.status} — ${detail}`, response.status, activeJobId);
     }
 
     return (await response.json()) as T;
@@ -80,7 +86,7 @@ export async function apiRequest<T>(
       );
     }
     throw new BackendConnectionError(
-      `Backend inaccessible sur ${cleanBase}. Vérifiez que le serveur Python est démarré.`
+      `Backend inaccessible sur ${cleanBase}. Vérifiez que le serveur est démarré.`
     );
   } finally {
     clearTimeout(timer);

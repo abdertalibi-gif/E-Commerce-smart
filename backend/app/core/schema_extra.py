@@ -128,6 +128,20 @@ product_identities = Table(
     Index("ix_product_identities_product", "product_id"),
 )
 
+scraping_job_events = Table(
+    "scraping_job_events",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("job_id", Integer, nullable=False, index=True),
+    Column("seq", Integer, nullable=False),
+    Column("event_type", String(48), nullable=False),
+    Column("source", String(64), nullable=False),
+    Column("activity", String(255), nullable=True),
+    Column("payload_json", Text, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Index("ix_scraping_job_events_job_seq", "job_id", "seq"),
+)
+
 
 COMPARISON_RESULTS = (
     "unchanged",
@@ -136,3 +150,4 @@ COMPARISON_RESULTS = (
     "invalid",
     "source_unavailable",
 )
+

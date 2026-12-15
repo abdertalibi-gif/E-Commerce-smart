@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-from typing import List, Optional
+from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urljoin
 
 import requests
@@ -110,16 +110,26 @@ class AuthorizedSourceScraper(BaseScraper):
         max_pages: int = 1,
         use_playwright: bool = False,
         start_page: int = 1,
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> ScrapeResult:
+        def _emit(event: Dict[str, Any]) -> None:
+            if progress_callback is not None:
+                try:
+                    progress_callback(event)
+                except Exception:
+                    pass
+
         url = self.page_url(target_url or self.default_url, max(1, start_page))
         try:
             self.validate_target_url(url)
         except ValueError as exc:
+            _emit({"type": "error", "message": str(exc), "url": url})
             return ScrapeResult(source=self.source_name, status="failed", errors=[str(exc)])
 
         if not self.is_allowed_by_robots(url):
             deny_status = self._robots_denial_status()
             msg = f"Collecte refusée ({deny_status}) par robots.txt pour {url}"
+            _emit({"type": "error", "message": msg, "url": url, "http_status": self._last_robots_status})
             return ScrapeResult(
                 source=self.source_name,
                 status=deny_status,
@@ -136,7 +146,9 @@ class AuthorizedSourceScraper(BaseScraper):
             if not current_url:
                 break
             if not self.is_allowed_by_robots(current_url):
-                errors.append(f"Pagination bloquée par robots.txt pour {current_url}")
+                warn_msg = f"Pagination bloquée par robots.txt pour {current_url}"
+                errors.append(warn_msg)
+                _emit({"type": "warning", "message": warn_msg, "url": current_url})
                 break
             try:
                 if use_playwright:
@@ -144,6 +156,7 @@ class AuthorizedSourceScraper(BaseScraper):
                         html = self.fetch_html_playwright(current_url, wait_selector="article.product_pod")
                     except RuntimeError as exc:
                         logger.info("Playwright indisponible (%s), bascule sur Requests.", exc)
+                        _emit({"type": "warning", "message": f"Playwright indisponible, fallback HTTP: {exc}", "url": current_url})
                         html = self.fetch_html(current_url)
                 else:
                     html = self.fetch_html(current_url)
@@ -151,9 +164,18 @@ class AuthorizedSourceScraper(BaseScraper):
                 pages_visited += 1
                 page_items, next_url = self.parse_books_html(html, base_url=current_url)
                 collected.extend(page_items)
+                _emit({
+                    "type": "page_visited",
+                    "page_number": pages_visited,
+                    "pages_visited": pages_visited,
+                    "url": current_url,
+                    "items_found": len(page_items),
+                    "http_status": self._last_http_status,
+                })
                 current_url = next_url
             except RateLimitedError as exc:
                 errors.append(str(exc))
+                _emit({"type": "error", "message": str(exc), "url": current_url, "http_status": 429})
                 deduped_partial = self.deduplicate_products(collected)
                 return ScrapeResult(
                     source=self.source_name,
@@ -166,6 +188,7 @@ class AuthorizedSourceScraper(BaseScraper):
                 )
             except PermissionError as exc:
                 errors.append(str(exc))
+                _emit({"type": "error", "message": str(exc), "url": current_url, "http_status": self._last_http_status})
                 deduped_partial = self.deduplicate_products(collected)
                 return ScrapeResult(
                     source=self.source_name,
@@ -177,7 +200,9 @@ class AuthorizedSourceScraper(BaseScraper):
                     http_status=self._last_http_status,
                 )
             except requests.RequestException as exc:
-                errors.append(f"Source indisponible: {exc}")
+                err_msg = f"Source indisponible: {exc}"
+                errors.append(err_msg)
+                _emit({"type": "error", "message": err_msg, "url": current_url, "http_status": self._last_http_status})
                 deduped_partial = self.deduplicate_products(collected)
                 return ScrapeResult(
                     source=self.source_name,
