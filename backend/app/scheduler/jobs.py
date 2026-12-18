@@ -24,7 +24,7 @@ from app.services.scraping_service import (
 
 logger = logging.getLogger("smart_ecommerce.scheduler")
 
-_MANAGED_SOURCES = ("jumia", "ultrapc", "authorized_catalog", "amazon")
+_MANAGED_SOURCES = ("jumia", "amazon")
 _LOCK_FILE_PATH = Path(tempfile.gettempdir()) / "smart_ecommerce_scheduler.lock"
 
 

@@ -52,5 +52,8 @@ export default defineConfig(() => {
     optimizeDeps: {
       include: ['react-is', 'recharts'],
     },
+    test: {
+      exclude: ['**/node_modules/**', '**/.venv/**', '**/.venv-1/**', '**/dist/**', '**/e2e/**'],
+    },
   };
 });

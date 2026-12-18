@@ -29,7 +29,7 @@ Avant toute modification, sauvegarde complète de Neon :
 
 ```powershell
 pg_dump --format=custom --no-owner --no-privileges --file=backup_pre_d4e5f6a7b8c9.dump "
-postgresql://neondb_owner:npg_yNrmV7GY6kjx@ep-lucky-hill-bdyuvjx0-pooler.c-8.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+postgresql://<user>:<password>@<neon-host>/neondb?sslmode=require&channel_binding=require"
 ```
 
 - Fichier créé : `backup_pre_d4e5f6a7b8c9.dump` (101 Ko)

@@ -56,12 +56,22 @@ cd ..
 
 ### Terminal 1 — Backend FastAPI + Scheduler 5 min (`http://127.0.0.1:8001`)
 
-> **Important :** toujours lancer Uvicorn depuis le dossier `backend\` (sinon Python lève `ModuleNotFoundError: No module named 'app'`).
+Deux options équivalentes. `backend/.env` est localisé automatiquement via un
+chemin absolu, quel que soit le dossier courant.
+
+Depuis le dossier `backend\` :
 
 ```powershell
 cd backend
 .\.venv\Scripts\Activate.ps1
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8001 --reload
+```
+
+Depuis la **racine du projet** (sans `cd`) :
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+python -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8001 --reload
 ```
 
 Un verrou OS (`smart_ecommerce_scheduler.lock` dans `%TEMP%`) empêche automatiquement le démarrage de deux schedulers concurrents même avec `--reload`.
@@ -122,7 +132,7 @@ Push-Location backend
 Pop-Location
 ```
 
-Attendu : `56 passed`.
+Attendu : `70 passed`.
 
 `backend/conftest.py` force `APP_ENV=test`, `DATABASE_URL=sqlite://` et
 `SCHEDULER_ENABLED=false` **avant** tout import applicatif : la suite ne lit
@@ -172,7 +182,7 @@ Get-NetTCPConnection -LocalPort 3000,8001 -State Listen -ErrorAction SilentlyCon
 
 | Erreur rencontrée | Cause réelle | Solution |
 |---|---|---|
-| `ModuleNotFoundError: No module named 'app'` | `uvicorn app.main:app` lancé depuis la racine au lieu de `backend\` | Exécuter `cd backend` avant `python -m uvicorn app.main:app ...` |
+| `ModuleNotFoundError: No module named 'app'` | `uvicorn app.main:app` lancé depuis la racine sans indiquer le dossier `backend` | Utiliser `--app-dir backend` depuis la racine, ou exécuter `cd backend` avant `python -m uvicorn app.main:app ...` |
 | `DATABASE_URL is required` | `backend/.env` vide ou absent | Renseigner `DATABASE_URL` Neon dans `backend\.env` |
 | `password authentication failed` | Mot de passe Neon expiré/rotaté | Mettre à jour `DATABASE_URL` dans `backend\.env` depuis la console Neon |
 | `SQLite is not supported at runtime` | `DATABASE_URL=sqlite://...` hors mode `test` | Utiliser une URL `postgresql://...` Neon ; réserver `APP_ENV=test` à Pytest |

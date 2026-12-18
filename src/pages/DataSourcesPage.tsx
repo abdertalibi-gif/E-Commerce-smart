@@ -15,7 +15,19 @@ import { LiveStatusBanner } from '../components/common/LiveStatusBanner';
 import { ScrapingMonitorPanel } from '../components/scraping/ScrapingMonitorPanel';
 import { ErrorStateView, LoadingSkeletonGrid } from '../components/common/StateViews';
 
-type ScrapingSourceId = 'amazon' | 'jumia' | 'ultrapc' | 'authorized_catalog';
+type ScrapingSourceId = 'amazon' | 'jumia';
+
+interface ProxyStatusInfo {
+  proxy_configured: boolean;
+  proxy_enabled: boolean;
+  proxy_required: boolean;
+  proxy_health: 'ONLINE' | 'OFFLINE' | 'UNKNOWN';
+  connection_status: string;
+  last_health_check?: string | null;
+  collection_route: 'DIRECT' | 'AUTHORIZED PROXY';
+  masked_proxy_url?: string | null;
+  proxy_errors: string[];
+}
 
 function formatAgeLabel(ageSeconds?: number | null): string {
   if (ageSeconds == null) return 'Non disponible';
@@ -60,20 +72,36 @@ export function DataSourcesPage({
 
   // Token conservé uniquement en mémoire React (jamais en localStorage)
   const [scraperKey, setScraperKey] = useState('sei_default_scraper_key_2026');
-  const [selectedSource, setSelectedSource] = useState<ScrapingSourceId>('authorized_catalog');
+  const [selectedSource, setSelectedSource] = useState<ScrapingSourceId>('jumia');
   const [startingSource, setStartingSource] = useState<string | null>(null);
   const [triggerError, setTriggerError] = useState<string | null>(null);
   const [triggerSuccess, setTriggerSuccess] = useState<string | null>(null);
+  const [proxyStatusOverride, setProxyStatusOverride] = useState<ProxyStatusInfo | null>(null);
+  const [checkingProxy, setCheckingProxy] = useState(false);
 
   const liveQuery = useAsyncData(async () => {
-    const [sources, jobs, health, refreshStatus] = await Promise.all([
+    const [sources, jobs, health, refreshStatus, proxyStatus] = await Promise.all([
       intelligenceService.getLiveScrapingSources(apiBaseUrl),
       intelligenceService.getLiveScrapingJobs(apiBaseUrl),
       intelligenceService.checkBackendHealth(apiBaseUrl),
       intelligenceService.getDashboardRefreshStatus(apiBaseUrl).catch(() => null),
+      fetch(`${apiBaseUrl}/scraping/proxy/status`).then((r) => (r.ok ? r.json() : null)).catch(() => null) as Promise<ProxyStatusInfo | null>,
     ]);
-    return { sources, jobs, health, refreshStatus };
+    return { sources, jobs, health, refreshStatus, proxyStatus };
   }, [apiBaseUrl]);
+
+  const handleCheckProxyHealth = async () => {
+    setCheckingProxy(true);
+    try {
+      const res = await fetch(`${apiBaseUrl}/scraping/proxy/health-check`, { method: 'POST' });
+      if (res.ok) {
+        const data = (await res.json()) as ProxyStatusInfo;
+        setProxyStatusOverride(data);
+      }
+    } finally {
+      setCheckingProxy(false);
+    }
+  };
 
   const handleJobFinished = useCallback(() => {
     liveQuery.reload();
@@ -165,6 +193,78 @@ export function DataSourcesPage({
         refreshing={liveQuery.refreshing}
       />
 
+      {/* Proxy Management */}
+      {(() => {
+        const proxy = proxyStatusOverride ?? liveQuery.data?.proxyStatus ?? null;
+        return (
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">
+              <div>
+                <CardTitle>
+                  {lang === 'fr' ? 'Gestion du Proxy Sécurisé' : 'Proxy Management'}
+                </CardTitle>
+                <CardDescription>
+                  {lang === 'fr'
+                    ? 'Route de collecte autorisée et état de santé du proxy (aucun mot de passe exposé).'
+                    : 'Authorized collection route and proxy health status (credentials never exposed).'}
+                </CardDescription>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleCheckProxyHealth}
+                disabled={checkingProxy}
+              >
+                {checkingProxy
+                  ? (lang === 'fr' ? 'Vérification...' : 'Checking...')
+                  : (lang === 'fr' ? 'Tester la connexion' : 'Check Proxy Health')}
+              </Button>
+            </CardHeader>
+            <CardContent>
+              <div className="grid grid-cols-2 gap-4 text-xs sm:grid-cols-3 lg:grid-cols-5">
+                <div>
+                  <span className="text-[var(--text-muted)]">Proxy configured</span>
+                  <p className="mt-1 font-semibold text-[var(--text-primary)]">
+                    {proxy?.proxy_configured ? 'YES' : 'NO'}
+                  </p>
+                </div>
+                <div>
+                  <span className="text-[var(--text-muted)]">Proxy health</span>
+                  <p className="mt-1 font-semibold text-[var(--text-primary)]">
+                    {proxy?.proxy_health ?? 'UNKNOWN'}
+                  </p>
+                </div>
+                <div>
+                  <span className="text-[var(--text-muted)]">Collection route</span>
+                  <p className="mt-1 font-semibold text-[var(--text-primary)]">
+                    {proxy?.collection_route ?? 'DIRECT'}
+                  </p>
+                </div>
+                <div>
+                  <span className="text-[var(--text-muted)]">Connection status</span>
+                  <p className="mt-1 font-medium text-[var(--text-primary)]">
+                    {proxy?.connection_status ?? 'Not checked'}
+                  </p>
+                </div>
+                <div>
+                  <span className="text-[var(--text-muted)]">Last health check</span>
+                  <p className="mt-1 font-medium text-[var(--text-primary)]">
+                    {proxy?.last_health_check
+                      ? new Date(proxy.last_health_check).toLocaleString()
+                      : 'Never'}
+                  </p>
+                </div>
+              </div>
+              {proxy?.proxy_errors && proxy.proxy_errors.length > 0 && (
+                <div className="mt-3 rounded-md border border-[#EF4444]/30 bg-[#EF4444]/10 p-2 text-xs text-[#EF4444]">
+                  {proxy.proxy_errors.join(' · ')}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        );
+      })()}
+
       {/* Authenticated Scraper Trigger Control */}
       <Card>
         <CardHeader>
@@ -187,8 +287,6 @@ export function DataSourcesPage({
               onChange={(e) => setSelectedSource(e.target.value as ScrapingSourceId)}
               className="h-9 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 text-xs font-medium text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[#6366F1]/50"
             >
-              <option value="authorized_catalog">Books to Scrape (authorized_catalog)</option>
-              <option value="ultrapc">UltraPC Maroc (ultrapc)</option>
               <option value="jumia">Jumia Maroc (jumia)</option>
               <option value="amazon">Amazon (BLOCKED — PA-API 5.0 required)</option>
             </select>

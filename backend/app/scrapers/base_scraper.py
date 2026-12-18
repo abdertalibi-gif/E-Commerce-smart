@@ -15,6 +15,8 @@ import threading
 from urllib.robotparser import RobotFileParser
 
 import requests
+
+from app.services.proxy_manager import proxy_manager
 from bs4 import BeautifulSoup
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -106,6 +108,7 @@ class BaseScraper(ABC):
         self._last_robots_status: Optional[int] = None
         self._last_http_status: Optional[int] = None
         self.session = requests.Session()
+        self.collection_route = proxy_manager.configure_session(self.session)
         retry_cfg = Retry(
             total=self.max_retries,
             backoff_factor=1.0,

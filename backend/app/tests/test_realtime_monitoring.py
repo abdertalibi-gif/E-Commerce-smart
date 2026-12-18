@@ -17,7 +17,7 @@ from app.models.scraping_job import ScrapingJob
 from app.scheduler.jobs import ScrapingSchedulerManager
 from app.scrapers.base_scraper import BaseScraper, RateLimitedError, ScrapedProduct, ScrapeResult
 from app.scrapers.jumia_scraper import JumiaScraper
-from app.scrapers.ultrapc_scraper import UltraPCScraper
+from app.scrapers.jumia_scraper import JumiaScraper
 from app.services import price_service, product_service, scraping_service
 from app.services.monitoring_state import get_product_verification, reset_monitoring_state
 

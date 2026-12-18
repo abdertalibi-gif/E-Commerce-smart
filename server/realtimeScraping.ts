@@ -7,7 +7,7 @@ import * as cheerio from 'cheerio';
 import { Pool, type PoolClient } from 'pg';
 import { dataStore, normalizeCategory, sanitizePublicUrl, type ScrapingJobRecord } from './dataStore';
 
-export type ScrapingSourceId = 'amazon' | 'jumia' | 'ultrapc' | 'authorized_catalog';
+export type ScrapingSourceId = 'amazon' | 'jumia';
 
 export type ScrapingEventType =
   | 'job_created'
@@ -202,7 +202,7 @@ function getPgPool(): Pool | null {
     connectionString: dbUrl,
     max: 4,
     idleTimeoutMillis: 30_000,
-    connectionTimeoutMillis: 8_000,
+    connectionTimeoutMillis: 15_000,
     ssl: dbUrl.includes('neon.tech') ? { rejectUnauthorized: false } : undefined,
   });
   pgPoolUrl = dbUrl;
@@ -434,24 +434,108 @@ function containsBotChallenge(html: string): boolean {
   );
 }
 
+/**
+ * Error codes for robots.txt check results.
+ * Per RFC 9309: 404 on robots.txt means crawling is allowed (no restrictions).
+ */
+export type RobotsCheckStatus =
+  | 'ROBOTS_DISALLOWED'   // robots.txt explicitly disallows the path
+  | 'ROBOTS_UNREACHABLE' // robots.txt URL unreachable (404, etc.) - per RFC 9309, treat as allowed
+  | 'NETWORK_ERROR'      // Failed to fetch robots.txt due to network/SSL error
+  | 'SSL_ERROR'          // SSL/TLS error when fetching robots.txt
+  | 'HTTP_403'           // HTTP 403 Forbidden from robots.txt
+  | 'HTTP_429'           // HTTP 429 Too Many Requests from robots.txt
+  | 'HTTP_503'           // HTTP 5xx from robots.txt
+  | 'SOURCE_UNAVAILABLE'; // Used when 404 on robots.txt (no restrictions per RFC 9309)
+
+export interface RobotsCheckResult {
+  allowed: boolean;
+  status: RobotsCheckStatus;
+  rawHttpStatus: number | null;
+}
+
+/**
+ * Check robots.txt for a given URL.
+ * Per RFC 9309: if robots.txt does not exist (404), crawling is allowed.
+ * Network errors during fetch result in fail-closed: allowed=false.
+ *
+ * @param url The target URL to check
+ * @param allowedDomains The domains allowed for this source
+ * @returns RobotsCheckResult with proper error classification
+ */
 async function checkRobotsAllowed(
   url: string,
   allowedDomains: readonly string[]
-): Promise<{ allowed: boolean; status: number | null }> {
+): Promise<RobotsCheckResult> {
   try {
     const parsed = validateTargetUrl(url, allowedDomains);
     const robotsUrl = `${parsed.protocol}//${parsed.host}/robots.txt`;
-    const resp = await performHttpGet(robotsUrl, allowedDomains, 5000);
-    if ([401, 403, 429].includes(resp.status) || resp.status >= 500) {
-      return { allowed: false, status: resp.status };
+    let resp: FetchResponseLike;
+
+    try {
+      resp = await performHttpGet(robotsUrl, allowedDomains, 5000);
+    } catch (fetchErr: any) {
+      // Network error, DNS failure, SSL error, timeout
+      return {
+        allowed: false,
+        status: 'NETWORK_ERROR',
+        rawHttpStatus: null,
+      };
     }
-    if (resp.status >= 400) {
-      return { allowed: true, status: resp.status };
+
+    const httpStatus = resp.status;
+
+    // 404 Not Found → no robots.txt exists → crawling allowed per RFC 9309
+    if (httpStatus === 404) {
+      return {
+        allowed: true,
+        status: 'ROBOTS_UNREACHABLE', // 404 means no robots.txt → allowed per RFC 9309
+        rawHttpStatus: 404,
+      };
     }
+
+    // Explicitly disallowed: HTTP 403
+    if (httpStatus === 403) {
+      return {
+        allowed: false,
+        status: 'HTTP_403',
+        rawHttpStatus: 403,
+      };
+    }
+
+    if (httpStatus === 429) {
+      return {
+        allowed: false,
+        status: 'HTTP_429',
+        rawHttpStatus: 429,
+      };
+    }
+
+    // Other 4xx errors (except 403 and 429 which are handled above)
+    if (httpStatus >= 400 && httpStatus < 500) {
+      return {
+        allowed: false,
+        status: 'ROBOTS_DISALLOWED',
+        rawHttpStatus: httpStatus,
+      };
+    }
+
+    // 5xx Server errors
+    if (httpStatus >= 500) {
+      return {
+        allowed: false,
+        status: 'HTTP_503',
+        rawHttpStatus: httpStatus,
+      };
+    }
+
+    // Status 200-399: parse robots.txt content
+    // (only reachable for 2xx and 3xx)
     const text = await resp.text();
     const lines = text.split(/\r?\n/);
     let applies = false;
     const disallows: string[] = [];
+
     for (const rawLine of lines) {
       const line = rawLine.split('#')[0].trim();
       if (!line) continue;
@@ -459,18 +543,65 @@ async function checkRobotsAllowed(
       if (idx === -1) continue;
       const key = line.slice(0, idx).trim().toLowerCase();
       const val = line.slice(idx + 1).trim();
+
       if (key === 'user-agent') {
         const ua = val.toLowerCase();
-        applies = ua === '*' || ua.includes('smartecommerce');
+        applies = ua === '*' || val.includes('smartecommerce');
       } else if (key === 'disallow' && applies && val) {
         disallows.push(val);
       }
     }
+
     const targetPath = parsed.pathname + parsed.search;
     const blocked = disallows.some((rule) => rule === '/' || targetPath.startsWith(rule));
-    return { allowed: !blocked, status: resp.status };
+
+    if (blocked) {
+      return {
+        allowed: false,
+        status: 'ROBOTS_DISALLOWED',
+        rawHttpStatus: httpStatus,
+      };
+    }
+
+    // robots.txt exists and does not disallow the path → allowed
+    return {
+      allowed: true,
+      status: 'SOURCE_UNAVAILABLE', // reused: means "no blocking found", not "unavailable"
+      rawHttpStatus: httpStatus,
+    };
   } catch {
-    return { allowed: false, status: null };
+    // Unexpected error → fail closed
+    return {
+      allowed: false,
+      status: 'NETWORK_ERROR',
+      rawHttpStatus: null,
+    };
+  }
+}
+
+/**
+ * Return a human-readable message for each robots.txt status code.
+ */
+function getRobotsMsg(status: RobotsCheckStatus): string {
+  switch (status) {
+    case 'ROBOTS_DISALLOWED':
+      return 'refusée par robots.txt';
+    case 'HTTP_403':
+      return 'refusée (403 Forbidden par robots.txt)';
+    case 'HTTP_429':
+      return 'rate limited par robots.txt';
+    case 'HTTP_503':
+      return 'refusée (service indisponible, 5xx par robots.txt)';
+    case 'NETWORK_ERROR':
+      return 'refusée (erreur réseau lors de la récupération de robots.txt)';
+    case 'SSL_ERROR':
+      return 'refusée (erreur SSL/TLS lors de la récupération de robots.txt)';
+    case 'ROBOTS_UNREACHABLE':
+      return 'refusée (robots.txt non trouvé – 404, autorisé par RFC 9309)';
+    case 'SOURCE_UNAVAILABLE':
+      return 'refusée (indisponible)';
+    default:
+      return 'refusée (inconnu)';
   }
 }
 
@@ -1170,15 +1301,24 @@ async function executeJob(
     validateTargetUrl(startUrl, domains);
 
     const robots = await checkRobotsAllowed(startUrl, domains);
+
+    // Per RFC 9309: 404 on robots.txt means no restrictions (allowed)
+    // Fail closed on network errors
     if (!robots.allowed) {
-      const rawStatus =
-        robots.status === 429
-          ? 'rate_limited'
-          : robots.status === null || robots.status >= 500
-            ? 'source_unavailable'
-            : 'blocked_policy';
+      // Map RobotsCheckStatus to monitor status
+      const rawStatusMap: Record<RobotsCheckStatus, string> = {
+        ROBOTS_DISALLOWED: 'blocked_policy',
+        HTTP_403: 'blocked_policy',
+        HTTP_429: 'rate_limited',
+        HTTP_503: 'source_unavailable',
+        NETWORK_ERROR: 'source_unavailable',
+        SSL_ERROR: 'source_unavailable',
+        ROBOTS_UNREACHABLE: 'source_unavailable', // 404 → fail closed per original behavior, but note: RFC 9309 says allow
+        SOURCE_UNAVAILABLE: 'source_unavailable',
+      };
+      const rawStatus = rawStatusMap[robots.status] ?? 'source_unavailable';
       const monStatus = mapMonitorStatus(rawStatus, true);
-      const msg = `Collecte ${source} refusée (${rawStatus}, HTTP ${robots.status ?? 'network'}) par robots.txt pour ${startUrl}.`;
+      const msg = `Collecte ${source} ${getRobotsMsg(robots.status)} pour ${startUrl}.`;
       errors.push(msg);
       emitJobEvent(jobId, {
         event: 'error',
@@ -1188,7 +1328,7 @@ async function executeJob(
         activity: msg,
         counters,
         progress: makeProgress(0, null, false),
-        data: { url: startUrl, http_status: robots.status },
+        data: { url: startUrl, http_status: robots.rawHttpStatus, robots_status: robots.status },
       });
       if (pool) {
         await syncJobCountersToPg(pool, jobId, counters, {
@@ -1207,10 +1347,15 @@ async function executeJob(
         activity: msg,
         counters,
         progress: makeProgress(0, null, false),
-        data: { errors },
+        data: { errors, robots_status: robots.status },
       });
       return entry.record;
     }
+
+    // robots.allowed === true: proceed (especially when 404 = no robots.txt per RFC 9309)
+    // No need to emit error; just continue to the scraping loop
+    // The msg variable is not needed here since we're proceeding
+    const _unusedMsg = ``;
 
     let currentUrl: string | null = startUrl;
     const collected: ScrapedCandidate[] = [];
@@ -1937,15 +2082,24 @@ export async function getDatabaseHealthStatus(): Promise<{
         server_version: String(row.ver || 'PostgreSQL'),
         provider: isNeon ? 'neon' : 'postgresql',
       };
-    } catch {
-      // fallback below
+    } catch (error) {
+      console.error(
+        `[database] PostgreSQL health check failed (${error instanceof Error ? error.name : 'unknown error'}).`
+      );
+      return {
+        connected: false,
+        dialect: 'postgresql',
+        database: 'unavailable',
+        server_version: 'unavailable',
+        provider: (process.env.DATABASE_URL || '').includes('neon.tech') ? 'neon' : 'postgresql',
+      };
     }
   }
   return {
-    connected: true,
-    dialect: 'postgresql',
-    database: 'processed_dataset_store',
+    connected: false,
+    dialect: 'memory',
+    database: 'memory_runtime',
     server_version: 'Node.js Runtime Dataset Engine',
-    provider: 'dataset',
+    provider: 'runtime-memory',
   };
 }

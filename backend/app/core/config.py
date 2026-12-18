@@ -12,7 +12,7 @@ _BACKEND_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=(".env", str(_BACKEND_ENV_FILE)),
+        env_file=str(_BACKEND_ENV_FILE),
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -23,6 +23,13 @@ class Settings(BaseSettings):
 
     # Neon PostgreSQL connection string. Required at runtime; never falls back to SQLite.
     database_url: str = ""
+
+    # Startup resilience: retry the initial database connection so a transient
+    # DNS/network blip (e.g. "Temporary failure in name resolution") does not
+    # crash the API at boot. Failures still surface (fail-closed) after the
+    # attempts are exhausted — memory storage is never activated in LIVE mode.
+    db_connect_max_attempts: int = 10
+    db_connect_retry_delay_sec: float = 3.0
 
     # Comma-separated frontend origins allowed by CORS (supports ALLOWED_ORIGINS or CORS_ORIGINS)
     allowed_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
@@ -51,14 +58,6 @@ class Settings(BaseSettings):
     jumia_scrape_enabled: bool = True
     jumia_scrape_interval_seconds: int | None = None
     jumia_max_pages: int = 1
-
-    ultrapc_scrape_enabled: bool = True
-    ultrapc_scrape_interval_seconds: int | None = None
-    ultrapc_max_pages: int = 1
-
-    authorized_catalog_scrape_enabled: bool = True
-    authorized_catalog_scrape_interval_seconds: int = 900
-    authorized_catalog_max_pages: int = 1
 
     amazon_scrape_enabled: bool = False
     amazon_scrape_interval_seconds: int = 0

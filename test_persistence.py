@@ -2,17 +2,13 @@
 """Test verification persistence after migration."""
 
 import sys
-sys.path.insert(0, r'C:\Users\Abde\Desktop\ABDE RAHIM\M1\pyhton data\E-Commerce-smart\backend')
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent / "backend"))
 
-import os
-os.environ['APP_ENV'] = 'development'
-
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-DATABASE_URL = 'postgresql://neondb_owner:npg_yNrmV7GY6kjx@ep-lucky-hill-bdyuvjx0-pooler.c-8.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require'
-engine = create_engine(DATABASE_URL)
-
+from app.core.database import engine
 # Use a session for table_exists
 with Session(engine) as session:
     from app.core.schema_extra import table_exists

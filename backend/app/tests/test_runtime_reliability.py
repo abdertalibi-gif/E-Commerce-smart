@@ -23,7 +23,7 @@ from app.models.price_history import PriceHistory
 from app.models.product import Product
 from app.models.scraping_job import ScrapingJob
 from app.scrapers import CancelledByWatchdog, ScrapeResult, ScrapedProduct
-from app.scrapers.authorized_source_scraper import AuthorizedSourceScraper
+from app.scrapers.jumia_scraper import JumiaScraper
 from app.scrapers.jumia_scraper import JumiaScraper
 from app.scrapers.ultrapc_scraper import UltraPCScraper
 from app.services import job_runtime, price_service, scraping_service, verification_service

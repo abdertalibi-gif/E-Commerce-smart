@@ -2,9 +2,7 @@ import pytest
 
 from app.scrapers import (
     AmazonScraper,
-    AuthorizedSourceScraper,
     JumiaScraper,
-    UltraPCScraper,
 )
 
 
@@ -104,47 +102,3 @@ def test_jumia_product_link_wins_over_earlier_login_anchor():
     assert items[0].model_ref == "JUM-IT879EA0J5XK4NAFAMZ"
     assert items[0].source_url == "https://www.jumia.ma/itel-smart-tv-43.html"
     assert "customer/account/login" not in items[0].source_url
-
-
-def test_ultrapc_catalog_parser_preserves_mad_and_zero_fake_reviews():
-    html = """
-    <article class="block-product-miniature">
-      <p class="block-product-title"><a href="https://www.ultrapc.ma/pc-pro/4512-lenovo.html">Lenovo ThinkPad X1</a></p>
-      <div class="block-product-price"><span class="price">18 990,00 MAD</span></div>
-    </article>
-    """
-    scraper = UltraPCScraper()
-    items, _ = scraper.parse_catalog_html(html)
-    assert len(items) == 1
-    assert items[0].model_ref == "UPC-4512"
-    assert items[0].price == 18990.0
-    assert items[0].currency == "MAD"
-    assert items[0].reviews == []
-
-
-def test_authorized_source_bs4_parsing_authentic_gbp_and_no_fake_reviews():
-    html = """
-    <article class="product_pod">
-      <p class="star-rating Five"></p>
-      <h3><a href="item-one_1/index.html" title="Data Science From Scratch">Data Science From Scratch</a></h3>
-      <p class="price_color">£30.00</p>
-      <p class="instock availability">In stock</p>
-    </article>
-    <article class="product_pod">
-      <p class="star-rating Five"></p>
-      <h3><a href="item-one_1/index.html" title="Data Science From Scratch">Data Science From Scratch</a></h3>
-      <p class="price_color">£30.00</p>
-      <p class="instock availability">In stock</p>
-    </article>
-    <li class="next"><a href="page-2.html">next</a></li>
-    """
-    scraper = AuthorizedSourceScraper()
-    items, next_url = scraper.parse_books_html(
-        html, base_url="https://books.toscrape.com/catalogue/page-1.html"
-    )
-    assert len(items) == 1
-    assert items[0].price == 30.0
-    assert items[0].currency == "GBP"
-    assert items[0].reviews == []
-    assert items[0].source_url == "https://books.toscrape.com/catalogue/item-one_1/index.html"
-    assert next_url == "https://books.toscrape.com/catalogue/page-2.html"

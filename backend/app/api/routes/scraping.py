@@ -21,10 +21,22 @@ from app.schemas import (
     ScrapingNextRunOut,
     ScrapingSystemStatusOut,
 )
+from app.schemas.proxy import ProxyHealthCheckOut, ProxyStatusOut
 from app.services import scraping_service
+from app.services.proxy_manager import proxy_manager
 from app.services.realtime_events import event_bus, format_sse_message
 
 router = APIRouter(prefix="/scraping", tags=["Scraping & Data Sources"])
+
+
+@router.get("/proxy/status", response_model=ProxyStatusOut)
+def get_proxy_status():
+    return proxy_manager.get_status()
+
+
+@router.post("/proxy/health-check", response_model=ProxyHealthCheckOut)
+def run_proxy_health_check():
+    return proxy_manager.check_health()
 
 
 @router.get("/sources", response_model=List[DataSourceStatusOut])

@@ -28,11 +28,9 @@ from app.schemas import (
 )
 from app.scrapers import (
     AmazonScraper,
-    AuthorizedSourceScraper,
     CancelledByWatchdog,
     JumiaScraper,
     ScrapeResult,
-    UltraPCScraper,
 )
 from app.services import job_runtime, verification_service
 from app.services.monitoring_state import (
@@ -53,8 +51,6 @@ logger = logging.getLogger("smart_ecommerce.scraping_service")
 _SOURCE_LOCKS: Dict[str, threading.Lock] = {
     "amazon": threading.Lock(),
     "jumia": threading.Lock(),
-    "ultrapc": threading.Lock(),
-    "authorized_catalog": threading.Lock(),
 }
 
 
@@ -145,7 +141,7 @@ def _progress_dict(current: int, total: Optional[int], measurable: bool) -> Dict
 
 
 def _acquire_source_lock_and_guard(db: Session, source: str) -> threading.Lock:
-    if source not in ("amazon", "jumia", "ultrapc", "authorized_catalog"):
+    if source not in ("amazon", "jumia"):
         raise ValueError(f"Source inconnue: {source}")
 
     lock = get_source_lock(source)
@@ -322,10 +318,6 @@ def _execute_job_body(
             scraper = AmazonScraper(**scraper_kwargs)
         elif source == "jumia":
             scraper = JumiaScraper(**scraper_kwargs)
-        elif source == "ultrapc":
-            scraper = UltraPCScraper(**scraper_kwargs)
-        elif source == "authorized_catalog":
-            scraper = AuthorizedSourceScraper(**scraper_kwargs)
         else:
             raise ValueError(f"Source inconnue: {source}")
 
@@ -414,8 +406,6 @@ def _execute_job_body(
         }
         if source == "jumia":
             scrape_kwargs["fetch_reviews"] = not incremental
-        elif source == "authorized_catalog" and getattr(cfg, "scraper_use_playwright", False):
-            scrape_kwargs["use_playwright"] = True
 
         accepted = pyinspect.signature(scraper.scrape).parameters
         result: ScrapeResult = scraper.scrape(
@@ -499,6 +489,10 @@ def _execute_job_body(
         total_items = len(result.products)
         latest_change_at: Optional[datetime] = None
         flush_step = 1 if total_items <= 25 else 5
+        # A failure to persist a verification observation must not discard the
+        # products/prices that were already written for this item. The job is
+        # degraded to ``partial_success`` instead of failing outright.
+        verification_write_errors = 0
 
         for index, item in enumerate(result.products, start=1):
             if cancel_event.is_set():
@@ -618,22 +612,32 @@ def _execute_job_body(
             else:
                 counters["prices_unchanged"] += 1
 
-            comparison_res = verification_service.record_observation(
-                db=db,
-                product_id=product.id,
-                seller_id=seller.id,
-                source=source,
-                checked_at=item.collected_at,
-                observed_at=entry.collected_at,
-                price=item.price,
-                previous_price=previous_price,
-                currency=item.currency,
-                availability=item.availability,
-                verification_status=item.verification_status,
-                source_url=item.source_url,
-                source_status=result.status,
-                job_id=job.id,
-            )
+            try:
+                comparison_res = verification_service.record_observation(
+                    db=db,
+                    product_id=product.id,
+                    seller_id=seller.id,
+                    source=source,
+                    checked_at=item.collected_at,
+                    observed_at=entry.collected_at,
+                    price=item.price,
+                    previous_price=previous_price,
+                    currency=item.currency,
+                    availability=item.availability,
+                    verification_status=item.verification_status,
+                    source_url=item.source_url,
+                    source_status=result.status,
+                    job_id=job.id,
+                )
+            except Exception as exc:  # noqa: BLE001 - degrade to partial_success
+                verification_write_errors += 1
+                logger.warning(
+                    "Vérification non persistée pour %s (job #%s) : %s",
+                    item.model_ref,
+                    job.id,
+                    type(exc).__name__,
+                )
+                comparison_res = None
             if comparison_res is not None:
                 counters["verification_writes"] += 1
                 event_bus.publish(
@@ -691,6 +695,10 @@ def _execute_job_body(
         duration_sec = round(time.monotonic() - started_mono, 2)
         raw_status = (result.status or "completed").strip().lower()
         notes = list(result.errors)
+        if verification_write_errors > 0:
+            notes.append(
+                f"{verification_write_errors} observation(s) de vérification non persistée(s)."
+            )
         if not verification_ready:
             notes.append(
                 "Vérifications non persistées en Neon : migration additive en attente d'approbation."
@@ -1274,26 +1282,6 @@ def get_data_sources_status(
             "notes": "Collecte les prix réels en MAD, SKUs et avis vérifiés ; détection différentielle sans doublon si prix inchangé.",
         },
         {
-            "id": "ultrapc",
-            "name": "UltraPC Maroc (Matériel Informatique)",
-            "platform": "UltraPC",
-            "base_url": "https://www.ultrapc.ma",
-            "automation_policy": "Catalogue PrestaShop public autorisé par robots.txt · Planification 5 min (1 page incrémentale)",
-            "scraper_mode": "UltraPCScraper (Requests + BeautifulSoup4)",
-            "is_executable": True,
-            "notes": "Prix réels en MAD depuis ultrapc.ma ; aucun avis client textuel disponible sur cette source.",
-        },
-        {
-            "id": "authorized_catalog",
-            "name": "Books to Scrape (Catalogue Public GBP)",
-            "platform": "BooksToScrape",
-            "base_url": "https://books.toscrape.com",
-            "automation_policy": "Source ouverte publique dédiée à l'expérimentation scraping (devise GBP, planification configurable 15 min)",
-            "scraper_mode": "AuthorizedSourceScraper (Requests + BeautifulSoup4)",
-            "is_executable": True,
-            "notes": "Devise réelle GBP conservée sans taux de change fictif ; source académique de référence.",
-        },
-        {
             "id": "amazon",
             "name": "Amazon (FR / EU Catalogue)",
             "platform": "Amazon",
@@ -1380,8 +1368,6 @@ def get_data_sources_status(
             runtime_state=runtime,
         )
         scraper_mode = meta["scraper_mode"]
-        if src_id == "authorized_catalog" and getattr(cfg, "scraper_use_playwright", False):
-            scraper_mode = "AuthorizedSourceScraper (Playwright activé + BeautifulSoup4)"
 
         # Dernier succès réel : le job doit être terminé ET ne pas être une erreur.
         last_success_row = db.execute(

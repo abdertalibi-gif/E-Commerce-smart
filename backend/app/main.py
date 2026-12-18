@@ -61,6 +61,47 @@ def _resolve_active_settings(fastapi_app: FastAPI) -> Settings:
     return get_settings()
 
 
+def _verify_database_with_retry(active_settings: Settings) -> str:
+    """Verify the Neon/PostgreSQL connection, retrying transient failures.
+
+    A temporary DNS/network error (e.g. "Temporary failure in name resolution")
+    must not crash the API at boot. We retry with a fixed delay, then fail
+    closed if the database is still unreachable — memory storage is never
+    activated in LIVE mode.
+    """
+    max_attempts = max(1, int(active_settings.db_connect_max_attempts))
+    delay = max(0.0, float(active_settings.db_connect_retry_delay_sec))
+
+    verify_runtime_database(engine)
+    last_error: Exception | None = None
+
+    for attempt in range(1, max_attempts + 1):
+        try:
+            with engine.connect() as connection:
+                connection.execute(text("SELECT 1"))
+                database_name = connection.execute(
+                    text("SELECT current_database()")
+                ).scalar_one()
+            return database_name
+        except Exception as exc:  # noqa: BLE001 - surfaced after retries
+            last_error = exc
+            if attempt < max_attempts:
+                logger.warning(
+                    "Database connection attempt %s/%s failed (%s); retrying in %.1fs.",
+                    attempt,
+                    max_attempts,
+                    type(exc).__name__,
+                    delay,
+                )
+                time.sleep(delay)
+
+    raise RuntimeError(
+        f"Database unreachable after {max_attempts} attempts "
+        f"(last error: {type(last_error).__name__}). Refusing to start in "
+        f"'{active_settings.app_env}' mode."
+    ) from last_error
+
+
 @asynccontextmanager
 async def lifespan(fastapi_app: FastAPI):
     active_settings = _resolve_active_settings(fastapi_app)
@@ -70,10 +111,7 @@ async def lifespan(fastapi_app: FastAPI):
     )
 
     if not is_test_override:
-        verify_runtime_database(engine)
-        with engine.connect() as connection:
-            connection.execute(text("SELECT 1"))
-            database_name = connection.execute(text("SELECT current_database()")).scalar_one()
+        database_name = _verify_database_with_retry(active_settings)
         host = (engine.url.host or "").lower()
         provider = "neon" if host.endswith("neon.tech") else "postgresql"
         logger.info(

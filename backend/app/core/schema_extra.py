@@ -151,3 +151,7 @@ COMPARISON_RESULTS = (
     "source_unavailable",
 )
 
+# Backward-compatible alias: some tests import ``metadata_extra`` (legacy name).
+# The canonical object is ``metadata`` above.
+metadata_extra = metadata
+

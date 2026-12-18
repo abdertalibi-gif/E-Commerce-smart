@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
@@ -20,11 +21,16 @@ from app.models.price_history import PriceHistory
 from app.models.product import Product
 from app.models.review import Review
 from app.models.seller import Seller
-from app.scrapers.authorized_source_scraper import AuthorizedSourceScraper
+from app.scrapers.jumia_scraper import JumiaScraper
 from app.scrapers.base_scraper import BaseScraper, ScrapeResult, ScrapedProduct
 from app.scrapers.jumia_scraper import JumiaScraper
 from app.services import comparison_service, price_service, product_service, scraping_service
 from app.services.excel_report_service import build_excel_report
+
+
+def test_settings_env_file_is_backend_relative():
+    expected_env_file = Path(__file__).resolve().parents[2] / ".env"
+    assert Settings.model_config["env_file"] == str(expected_env_file)
 
 
 @pytest.fixture()

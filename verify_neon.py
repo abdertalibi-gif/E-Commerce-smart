@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Verify Neon PostgreSQL after migration d4e5f6a7b8c9."""
 
-from sqlalchemy import create_engine, text
+import sys
+from pathlib import Path
 
-DATABASE_URL = "postgresql://neondb_owner:npg_yNrmV7GY6kjx@ep-lucky-hill-bdyuvjx0-pooler.c-8.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'backend'))
 
-engine = create_engine(DATABASE_URL)
+from sqlalchemy import text
 
+from app.core.database import engine
 with engine.connect() as conn:
     # List tables
     tables = conn.execute(text("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY table_name")).fetchall()

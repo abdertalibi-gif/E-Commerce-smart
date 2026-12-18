@@ -70,8 +70,8 @@ function requireScraperAuth(req: Request, res: Response, next: NextFunction): vo
 
 apiRouter.get('/health', async (_req: Request, res: Response) => {
   const dbHealth = await getDatabaseHealthStatus();
-  res.json({
-    status: 'ok',
+  res.status(dbHealth.connected ? 200 : 503).json({
+    status: dbHealth.connected ? 'ok' : 'error',
     app_name: process.env.APP_NAME || 'Smart E-Commerce Intelligence',
     environment: process.env.APP_ENV || process.env.NODE_ENV || 'development',
     database: dbHealth,

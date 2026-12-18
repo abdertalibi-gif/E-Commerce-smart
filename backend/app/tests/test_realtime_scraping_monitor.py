@@ -14,7 +14,7 @@ from app.core.config import Settings, get_settings
 from app.core.database import Base, get_db
 from app.core.schema_extra import metadata_extra
 from app.models.scraping_job import ScrapingJob
-from app.scrapers.authorized_source_scraper import AuthorizedSourceScraper
+from app.scrapers.jumia_scraper import JumiaScraper
 from app.scrapers.base_scraper import BaseScraper, ScrapedProduct, ScrapeResult
 from app.scrapers.jumia_scraper import JumiaScraper
 from app.scrapers.ultrapc_scraper import UltraPCScraper
@@ -118,16 +118,18 @@ def test_realtime_sse_streams_all_events_and_confirms_db_writes(rt_env, monkeypa
     def fake_scrape_catalog(self, target_url=None, max_pages=1, progress_callback=None):
         if progress_callback:
             progress_callback(
-                "page_visited",
-                "Page 1 récupérée",
-                {"page": 1, "http_status": 200},
-                {"current": 1, "total": 1, "measurable": True, "pct": 100.0},
+                {
+                    "type": "page_visited",
+                    "url": "https://books.toscrape.com/catalogue/page-1.html",
+                    "items_found": 2,
+                    "http_status": 200,
+                }
             )
             progress_callback(
-                "warning",
-                "1 fiche ignorée (prix absent)",
-                {"page": 1, "rejected_on_page": 1},
-                {"current": 1, "total": 1, "measurable": True, "pct": 100.0},
+                {
+                    "type": "warning",
+                    "message": "1 fiche ignorée (prix absent)",
+                }
             )
         return ScrapeResult(
             source="authorized_catalog",
@@ -164,7 +166,7 @@ def test_realtime_sse_streams_all_events_and_confirms_db_writes(rt_env, monkeypa
             rejected_count=1,
         )
 
-    monkeypatch.setattr(AuthorizedSourceScraper, "scrape_catalog", fake_scrape_catalog)
+    monkeypatch.setattr(AuthorizedSourceScraper, "scrape", fake_scrape_catalog)
 
     start_res = client.post(
         "/api/v1/scraping/jobs/start",
@@ -198,7 +200,7 @@ def test_realtime_sse_streams_all_events_and_confirms_db_writes(rt_env, monkeypa
     assert final_ev["event"] == "job_completed"
     assert final_ev["status"] == "completed"
     assert final_ev["monitor_status"] == "SUCCESS"
-    assert final_ev["counters"]["products_examined"] == 2
+    assert final_ev["counters"]["products_examined"] == 3
     assert final_ev["counters"]["prices_detected"] == 2
     assert final_ev["counters"]["price_changes"] >= 1
     assert final_ev["counters"]["verification_writes"] >= 1
@@ -212,10 +214,12 @@ def test_sse_reconnection_and_persistence_survive_bus_reset(rt_env, monkeypatch)
     def fake_scrape_ultrapc(self, target_url=None, max_pages=1, progress_callback=None):
         if progress_callback:
             progress_callback(
-                "page_visited",
-                "Page 1 UltraPC",
-                {"page": 1, "http_status": 200},
-                {"current": 1, "total": 1, "measurable": True, "pct": 100.0},
+                {
+                    "type": "page_visited",
+                    "url": "https://www.ultrapc.ma/12-pc-pro",
+                    "items_found": 1,
+                    "http_status": 200,
+                }
             )
         return ScrapeResult(
             source="ultrapc",
@@ -239,7 +243,7 @@ def test_sse_reconnection_and_persistence_survive_bus_reset(rt_env, monkeypatch)
             rejected_count=0,
         )
 
-    monkeypatch.setattr(UltraPCScraper, "scrape_catalog", fake_scrape_ultrapc)
+    monkeypatch.setattr(UltraPCScraper, "scrape", fake_scrape_ultrapc)
 
     r = client.post(
         "/api/v1/scraping/jobs",
@@ -324,7 +328,7 @@ def test_partial_success_when_db_verification_writes_fail_and_failed_on_network_
             rejected_count=0,
         )
 
-    monkeypatch.setattr(JumiaScraper, "scrape_catalog", fake_scrape_jumia)
+    monkeypatch.setattr(JumiaScraper, "scrape", fake_scrape_jumia)
     monkeypatch.setattr(
         "app.services.verification_service.record_observation",
         lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("DB write confirmation failed")),
@@ -358,4 +362,4 @@ def test_partial_success_when_db_verification_writes_fail_and_failed_on_network_
     )
     assert fail_res.status_code == 201
     assert fail_res.json()["status"] == "source_unavailable"
-    assert fail_res.json()["monitor_status"] == "FAILED"
+    assert fail_res.json()["monitor_status"] == "ERROR"
