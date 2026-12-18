@@ -228,6 +228,11 @@ export interface LiveDataSourceItem {
   lastCheckedAt?: string | null;
   lastChangedAt?: string | null;
   nextRunAt?: string | null;
+  lastAttemptAt?: string | null;
+  lastAttemptStatus?: string | null;
+  lastErrorCode?: string | null;
+  lastErrorMessage?: string | null;
+  schedulerStatus?: string;
   stale?: boolean;
   dataAgeSeconds?: number | null;
   productsScraped: number;

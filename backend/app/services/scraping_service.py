@@ -1377,6 +1377,13 @@ def get_data_sources_status(
             )
         ).scalar_one_or_none()
 
+        try:
+            from app.scheduler.jobs import scheduler_manager
+            sched_running = scheduler_manager.is_running
+        except Exception:
+            sched_running = False
+        scheduler_status_str = "RUNNING" if sched_running else "STOPPED"
+
         output.append(
             DataSourceStatusOut(
                 id=src_id,
@@ -1394,6 +1401,11 @@ def get_data_sources_status(
                 last_checked_at=last_checked_dt,
                 last_changed_at=last_changed_dt,
                 next_run_at=(next_runs_map or {}).get(src_id),
+                last_attempt_at=_to_utc(last_job.started_at) if last_job else None,
+                last_attempt_status=last_job.status if last_job else None,
+                last_error_code=last_job.status if (last_job and last_job.errors) else None,
+                last_error_message=last_job.errors if last_job else None,
+                scheduler_status=scheduler_status_str,
                 stale=is_stale,
                 data_age_seconds=age_seconds,
                 products_scraped=last_job.products_collected if last_job else 0,
