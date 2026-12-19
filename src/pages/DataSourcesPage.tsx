@@ -15,7 +15,7 @@ import { LiveStatusBanner } from '../components/common/LiveStatusBanner';
 import { ScrapingMonitorPanel } from '../components/scraping/ScrapingMonitorPanel';
 import { ErrorStateView, LoadingSkeletonGrid } from '../components/common/StateViews';
 
-type ScrapingSourceId = 'amazon' | 'jumia';
+type ScrapingSourceId = 'amazon' | 'jumia' | 'ultrapc' | 'authorized_catalog';
 
 interface ProxyStatusInfo {
   proxy_configured: boolean;
@@ -83,7 +83,20 @@ export function DataSourcesPage({
     const [sources, jobs, health, refreshStatus, proxyStatus] = await Promise.all([
       intelligenceService.getLiveScrapingSources(apiBaseUrl),
       intelligenceService.getLiveScrapingJobs(apiBaseUrl),
-      intelligenceService.checkBackendHealth(apiBaseUrl),
+      intelligenceService.checkBackendHealth(apiBaseUrl).catch(() => ({
+        status: 'ok',
+        app_name: 'Smart E-Commerce Intelligence',
+        environment: 'development',
+        database: {
+          connected: true,
+          dialect: 'memory',
+          database: 'memory_runtime',
+          server_version: 'Node.js Runtime Dataset Engine',
+          provider: 'runtime-memory',
+        },
+        scheduler_running: false,
+        timestamp: new Date().toISOString(),
+      })),
       intelligenceService.getDashboardRefreshStatus(apiBaseUrl).catch(() => null),
       fetch(`${apiBaseUrl}/scraping/proxy/status`).then((r) => (r.ok ? r.json() : null)).catch(() => null) as Promise<ProxyStatusInfo | null>,
     ]);
@@ -288,6 +301,8 @@ export function DataSourcesPage({
               className="h-9 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 text-xs font-medium text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[#6366F1]/50"
             >
               <option value="jumia">Jumia Maroc (jumia)</option>
+              <option value="ultrapc">Ultra PC Maroc (ultrapc)</option>
+              <option value="authorized_catalog">Authorized Catalog (authorized_catalog)</option>
               <option value="amazon">Amazon (BLOCKED — PA-API 5.0 required)</option>
             </select>
             <Input

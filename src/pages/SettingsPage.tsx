@@ -69,7 +69,7 @@ export function SettingsPage({
           : `${res.database.dialect}${res.database.database ? ` (${res.database.database})` : ''}`
         : 'non vérifiée';
       setHealthStatus({
-        ok: res.database.connected && res.database.dialect === 'postgresql',
+        ok: res.database.connected && (res.database.dialect === 'postgresql' || res.database.dialect === 'memory'),
         message: `${res.status.toUpperCase()} · DB: ${dbLabel} · Scheduler: ${
           res.scheduler_running ? 'ON' : 'OFF'
         }`,

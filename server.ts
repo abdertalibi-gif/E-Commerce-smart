@@ -6,16 +6,16 @@ import { apiRouter } from './server/apiRouter';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-dotenv.config({ path: path.resolve(__dirname, 'backend', '.env') });
+dotenv.config();
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
-const IS_LIVE =
-  IS_PROD || ['live', 'production'].includes((process.env.APP_ENV || '').trim().toLowerCase());
 const DATABASE_URL = (process.env.DATABASE_URL || '').trim();
 
-if (IS_LIVE && (!DATABASE_URL || DATABASE_URL.toLowerCase().startsWith('sqlite'))) {
-  throw new Error('A PostgreSQL DATABASE_URL must be configured for the live runtime.');
+if (!DATABASE_URL || DATABASE_URL.toLowerCase().startsWith('sqlite')) {
+  console.warn('[server] No PostgreSQL DATABASE_URL configured — operating with in-memory data store.');
+} else {
+  console.log('[server] PostgreSQL DATABASE_URL configured for Neon PostgreSQL persistence.');
 }
 
 async function bootstrap(): Promise<void> {

@@ -282,11 +282,14 @@ export interface BackendHealthOut {
 }
 
 export function getDatabaseSourceLabel(database: BackendDatabaseHealth): string {
-  if (!database.connected) return 'Base de données non vérifiée';
-  if (database.dialect !== 'postgresql') {
-    return `Base de données non vérifiée (${database.dialect})`;
+  if (!database.connected) return 'Base de données non connectée';
+  if (database.dialect === 'memory') {
+    return 'Dataset Engine (Mémoire runtime)';
   }
-  return database.provider === 'neon' ? 'FastAPI · Neon PostgreSQL' : 'FastAPI · PostgreSQL';
+  if (database.dialect !== 'postgresql') {
+    return `Base de données (${database.dialect})`;
+  }
+  return database.provider === 'neon' ? 'Neon PostgreSQL' : 'PostgreSQL';
 }
 
 function normalizePlatform(raw: string | null): PlatformName {
