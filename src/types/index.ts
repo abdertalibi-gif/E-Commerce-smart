@@ -54,6 +54,8 @@ export interface Product {
   source?: string;
   sourceUrl?: string | null;
   verificationStatus?: string;
+  historyCount?: number;
+  historyDateCount?: number;
   priceHistory: PriceHistoryPoint[];
 }
 

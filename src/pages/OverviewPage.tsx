@@ -75,7 +75,15 @@ export function OverviewPage({
 
   const selectableProducts = useMemo(() => {
     if (!data) return [];
-    return data.products;
+    return [...data.products].sort((a, b) => {
+      const da = a.historyDateCount ?? 0;
+      const db = b.historyDateCount ?? 0;
+      const aHasMulti = da >= 2 ? 1 : 0;
+      const bHasMulti = db >= 2 ? 1 : 0;
+      if (aHasMulti !== bHasMulti) return bHasMulti - aHasMulti;
+      if (db !== da) return db - da;
+      return (b.reviewCount ?? 0) - (a.reviewCount ?? 0);
+    });
   }, [data]);
 
   const activeProduct = useMemo(() => {
@@ -466,6 +474,8 @@ export function OverviewPage({
               comparisons={comparisons}
               currency={currency}
               sourceCurrency={livePrimaryCurrency}
+              lang={lang}
+              onOpenSources={() => onNavigate('sources')}
             />
             {comparisons.length > 0 && (
               <div className="mt-3 pt-3 border-t border-[var(--border-subtle)] flex flex-wrap gap-x-5 gap-y-1.5 text-xs text-[var(--text-secondary)]">

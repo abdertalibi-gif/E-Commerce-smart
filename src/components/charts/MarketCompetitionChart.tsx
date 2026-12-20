@@ -18,6 +18,8 @@ interface MarketCompetitionChartProps {
   currency: Currency;
   sourceCurrency?: string | null;
   height?: number;
+  lang?: 'fr' | 'en';
+  onOpenSources?: () => void;
 }
 
 export function MarketCompetitionChart({
@@ -25,6 +27,8 @@ export function MarketCompetitionChart({
   currency,
   sourceCurrency,
   height = 290,
+  lang = 'fr',
+  onOpenSources,
 }: MarketCompetitionChartProps) {
   const effectiveCurrency =
     sourceCurrency ??
@@ -55,10 +59,28 @@ export function MarketCompetitionChart({
   if (chartData.length === 0 || platforms.length === 0) {
     return (
       <div
-        className="w-full flex items-center justify-center text-xs text-[var(--text-muted)]"
+        className="w-full flex flex-col items-center justify-center text-center px-6 text-xs text-[var(--text-muted)] space-y-2"
         style={{ height }}
       >
-        Aucune comparaison disponible.
+        <span className="font-medium text-[var(--text-secondary)]">
+          {lang === 'fr'
+            ? 'Aucun SKU commun détecté entre Jumia et Amazon dans la même devise.'
+            : 'No matched SKU detected between Jumia and Amazon in the same currency.'}
+        </span>
+        <span className="max-w-sm leading-relaxed">
+          {lang === 'fr'
+            ? 'Importez une page de résultats (/s?k=...), une fiche produit (/dp/ASIN) ou un export CSV/JSON Amazon dans Sources de Données pour activer la comparaison multi-plateformes.'
+            : 'Import an Amazon search page (/s?k=...), product page (/dp/ASIN), or CSV/JSON export in Data Sources to enable cross-platform comparison.'}
+        </span>
+        {onOpenSources && (
+          <button
+            type="button"
+            onClick={onOpenSources}
+            className="text-xs font-medium text-[#6366F1] hover:underline cursor-pointer pt-1"
+          >
+            {lang === 'fr' ? 'Importer des données Amazon →' : 'Import Amazon data →'}
+          </button>
+        )}
       </div>
     );
   }

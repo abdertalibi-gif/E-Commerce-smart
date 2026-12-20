@@ -183,6 +183,169 @@ def run_pipeline(
     return summary
 
 
+def load_amazon_local_file(file_path: Path, website_url: str = "https://www.amazon.fr") -> List[Any]:
+    """Importe un fichier local autorisé Amazon (.html, .json, .csv) via AmazonScraper.parse_html() ou parseur structuré."""
+    import csv
+    import json
+    from app.scrapers.base_scraper import ScrapedProduct
+
+    path_obj = Path(file_path)
+    if not path_obj.exists():
+        raise FileNotFoundError(f"Fichier Amazon introuvable : {path_obj}")
+
+    raw_text = path_obj.read_text(encoding="utf-8-sig")
+    suffix = path_obj.suffix.lower()
+
+    if suffix in (".html", ".htm"):
+        return AmazonScraper().parse_html(raw_text, website_url=website_url)
+
+    records: List[Dict[str, Any]] = []
+    if suffix == ".json":
+        parsed = json.loads(raw_text)
+        if isinstance(parsed, list):
+            records = [r for r in parsed if isinstance(r, dict)]
+        elif isinstance(parsed, dict):
+            if isinstance(parsed.get("products"), list):
+                records = [r for r in parsed["products"] if isinstance(r, dict)]
+            else:
+                records = [parsed]
+    elif suffix == ".csv":
+        reader = csv.DictReader(raw_text.splitlines())
+        records = [dict(row) for row in reader]
+    else:
+        raise ValueError(f"Format non supporté : {suffix} (utilisez .html, .json ou .csv)")
+
+    scraper = AmazonScraper()
+    products: List[ScrapedProduct] = []
+    for rec in records:
+        title = str(rec.get("title") or rec.get("name") or "").strip()
+        raw_price = rec.get("current_price") if rec.get("current_price") is not None else rec.get("price")
+        price: Optional[float]
+        if isinstance(raw_price, (int, float)):
+            price = float(raw_price) if float(raw_price) > 0 else None
+        else:
+            price = scraper.parse_price(str(raw_price or ""))
+        if not title or price is None:
+            continue
+
+        asin = str(rec.get("asin") or rec.get("product_id") or "").strip()
+        model_ref = asin.upper() if asin.upper().startswith("ASIN-") else (f"ASIN-{asin.upper()}" if asin else f"ASIN-{title[:12].upper()}")
+        raw_price_str = str(raw_price or "")
+        currency = str(rec.get("currency") or "").strip().upper()
+        if not currency:
+            currency = "USD" if "$" in raw_price_str else ("GBP" if "£" in raw_price_str else "EUR")
+        src_url = str(rec.get("product_url") or rec.get("url") or rec.get("source_url") or "").strip() or None
+        img_url = str(rec.get("image_url") or rec.get("image") or "").strip() or None
+
+        candidate = ScrapedProduct(
+            name=title,
+            brand=str(rec.get("brand") or "Non spécifiée").strip() or "Non spécifiée",
+            model_ref=model_ref,
+            external_id=asin.removeprefix("ASIN-").removeprefix("asin-") or None,
+            category=str(rec.get("category") or "Non spécifiée").strip() or "Non spécifiée",
+            price=price,
+            currency=currency,
+            seller_name=str(rec.get("seller") or rec.get("seller_name") or "Amazon EU Sarl").strip(),
+            platform="Amazon",
+            website_url=website_url,
+            source_url=src_url,
+            availability=str(rec.get("availability") or "unverified").strip() or "unverified",
+            description=(str(rec["description"]).strip() or None) if rec.get("description") else None,
+            image_url=img_url,
+        )
+        validated = scraper.validate_product(candidate)
+        if validated:
+            products.append(validated)
+
+    return scraper.deduplicate_products(products)
+
+
+def run_amazon_local_import(
+    file_path: Path,
+    *,
+    data_dir: Optional[Path] = None,
+    persist_db: bool = True,
+    website_url: str = "https://www.amazon.fr",
+) -> Dict[str, Any]:
+    root_data = Path(data_dir) if data_dir is not None else DEFAULT_DATA_DIR
+    root_data.mkdir(parents=True, exist_ok=True)
+    log_path = root_data / "scraping_logs.log"
+    logger = setup_scraping_logger(log_file=log_path)
+
+    products = load_amazon_local_file(file_path, website_url=website_url)
+    logger.info("Import local Amazon conforme depuis %s : %d produit(s) valide(s)", file_path, len(products))
+
+    raw_dicts = [p.to_export_dict() for p in products]
+    raw_file = save_raw_json(
+        "amazon",
+        raw_dicts,
+        status="completed" if products else "failed",
+        errors=[] if products else [f"Aucun produit Amazon valide dans {file_path}"],
+        raw_dir=root_data / "raw",
+    )
+
+    if not products:
+        return {
+            "source": "amazon",
+            "status": "failed",
+            "collected": 0,
+            "cleaned": 0,
+            "raw_file": str(raw_file),
+            "db_persisted": 0,
+        }
+
+    cleaning_out = clean_scraped_products(products)
+    cleaned_products = cleaning_out["cleaned_products"]
+    quality_summary = cleaning_out["quality_summary"]
+
+    proc_json = save_processed_json(
+        "amazon",
+        cleaned_products,
+        quality_summary=quality_summary,
+        processed_dir=root_data / "processed",
+    )
+    proc_csv = save_processed_csv(
+        "amazon",
+        cleaned_products,
+        processed_dir=root_data / "processed",
+    )
+
+    tracker = PriceTracker(
+        products_json_path=root_data / "products.json",
+        products_csv_path=root_data / "products.csv",
+        price_history_csv_path=root_data / "price_history.csv",
+        log_file=log_path,
+    )
+    track_res = tracker.track_and_update(
+        cleaned_products,
+        source_succeeded=True,
+        persist_files=True,
+    )
+
+    db_stats: Dict[str, Any] = {"skipped": True}
+    db_persisted = 0
+    if persist_db and bool(os.getenv("DATABASE_URL", "").strip()):
+        try:
+            db_stats = persist_scraped_products_to_db(products, source="amazon")
+            db_persisted = int(db_stats.get("persisted_products", 0))
+        except Exception as exc:  # noqa: BLE001
+            db_stats = {"error": str(exc)}
+            logger.warning("Persistance DB ignorée pour import Amazon : %s", exc)
+
+    return {
+        "source": "amazon",
+        "status": "completed",
+        "collected": len(products),
+        "cleaned": len(cleaned_products),
+        "raw_file": str(raw_file),
+        "processed_json": str(proc_json),
+        "processed_csv": str(proc_csv),
+        "tracking": track_res,
+        "db": db_stats,
+        "db_persisted": db_persisted,
+    }
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Smart E-Commerce — Pipeline Python de Web Scraping, Nettoyage et Price Tracking"
@@ -194,11 +357,29 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         choices=["jumia", "amazon"],
         help="Source(s) à collecter (peut être répété). Par défaut : jumia.",
     )
+    parser.add_argument(
+        "--import-amazon",
+        dest="import_amazon",
+        default=None,
+        help="Importer localement un fichier Amazon autorisé (.html, .json, .csv) dans le pipeline.",
+    )
     parser.add_argument("--max-pages", type=int, default=1, help="Nombre maximal de pages par source (1-5).")
     parser.add_argument("--no-db", action="store_true", help="Désactiver l'écriture PostgreSQL/Neon.")
     parser.add_argument("--with-reviews", action="store_true", help="Collecter aussi les avis Jumia autorisés.")
 
     args = parser.parse_args(argv)
+    if args.import_amazon:
+        imp_res = run_amazon_local_import(
+            Path(args.import_amazon),
+            persist_db=not args.no_db,
+        )
+        print("=== Import Local Amazon Conforme ===")
+        print(
+            f"- amazon: status={imp_res['status']}, collected={imp_res['collected']}, "
+            f"cleaned={imp_res['cleaned']}, db={imp_res['db_persisted']}"
+        )
+        return 0 if imp_res["status"] == "completed" else 1
+
     selected = args.sources or ["jumia"]
     max_pages = max(1, min(5, int(args.max_pages)))
 

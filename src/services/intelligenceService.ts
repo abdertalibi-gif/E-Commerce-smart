@@ -57,6 +57,8 @@ interface BackendProductOut {
   verification_status?: string;
   avg_rating: number | null;
   review_count: number;
+  price_history_count?: number;
+  price_history_dates?: number;
   last_collected_at: string | null;
 }
 
@@ -337,6 +339,8 @@ function mapBackendProduct(item: BackendProductOut): Product {
     source: item.source ?? 'manual',
     sourceUrl: item.source_url ?? null,
     verificationStatus: item.verification_status ?? 'unverified',
+    historyCount: item.price_history_count ?? 0,
+    historyDateCount: item.price_history_dates ?? 0,
     priceHistory: item.latest_price !== null ? [point] : [],
   };
 }
@@ -897,6 +901,38 @@ export const intelligenceService = {
       15000
     );
 
+    return mapBackendScrapingJob(j);
+  },
+
+  async importAmazonSnapshot(
+    payload: {
+      content: string;
+      format?: 'auto' | 'html' | 'json' | 'csv';
+      filename?: string;
+      websiteUrl?: string;
+    },
+    apiKey = '',
+    baseUrl = DEFAULT_API_CONFIG.baseUrl
+  ): Promise<ScrapingJobRecord> {
+    const trimmedKey = apiKey.trim();
+    const headers: Record<string, string> = trimmedKey
+      ? { Authorization: `Bearer ${trimmedKey}` }
+      : {};
+    const j = await apiRequest<BackendScrapingJobOut>(
+      '/scraping/import/amazon',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          content: payload.content,
+          format: payload.format ?? 'auto',
+          filename: payload.filename,
+          website_url: payload.websiteUrl,
+        }),
+      },
+      baseUrl,
+      60000
+    );
     return mapBackendScrapingJob(j);
   },
 

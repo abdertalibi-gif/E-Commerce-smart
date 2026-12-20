@@ -30,6 +30,31 @@ def test_amazon_html_parser_bs4():
     assert items[0].price == 329.99
 
 
+def test_amazon_dp_detail_page_html_parser_bs4():
+    html = """
+    <html>
+      <head><link rel="canonical" href="https://www.amazon.com/dp/B0D1XD1ZV3" /></head>
+      <body>
+        <input id="ASIN" value="B0D1XD1ZV3" />
+        <span id="productTitle">Apple AirPods Pro 2</span>
+        <a id="bylineInfo">Visit the Apple Store</a>
+        <div id="corePriceDisplay_desktop_feature_div">
+          <span class="a-price"><span class="a-offscreen">$189.99</span></span>
+        </div>
+        <div id="availability"><span>In Stock</span></div>
+      </body>
+    </html>
+    """
+    scraper = AmazonScraper()
+    items = scraper.parse_html(html)
+    assert len(items) == 1
+    assert items[0].model_ref == "ASIN-B0D1XD1ZV3"
+    assert items[0].brand == "Apple"
+    assert items[0].price == 189.99
+    assert items[0].currency == "USD"
+    assert items[0].availability == "in_stock"
+
+
 def test_jumia_catalog_and_reviews_parser_and_ssrf_guard():
     html = """
     <article class="prd" data-id="JUM9981">

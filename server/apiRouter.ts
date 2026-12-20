@@ -31,6 +31,7 @@ import {
   getActiveJobForSource,
   getDatabaseHealthStatus,
   getScrapingJobDetail,
+  importAmazonLocalJob,
   InvalidSourceError,
   listActiveScrapingJobs,
   listAllScrapingJobs,
@@ -42,7 +43,7 @@ import {
 
 export const apiRouter = express.Router();
 
-apiRouter.use(express.json({ limit: '2mb' }));
+apiRouter.use(express.json({ limit: '10mb' }));
 
 function isScraperAuthRequired(): boolean {
   const configured = (process.env.SCRAPER_API_KEY || '').trim();
@@ -161,6 +162,10 @@ function enrichProduct(prod: ProductRecord) {
       ? Number((revs.reduce((acc, r) => acc + r.rating, 0) / revs.length).toFixed(2))
       : null;
 
+  const distinctHistoryDates = new Set(
+    validPrices.map((p) => String(p.collected_at || '').slice(0, 10)).filter(Boolean)
+  );
+
   return {
     id: prod.id,
     name: prod.name,
@@ -181,6 +186,8 @@ function enrichProduct(prod: ProductRecord) {
     verification_status,
     avg_rating,
     review_count: revs.length,
+    price_history_count: validPrices.length,
+    price_history_dates: distinctHistoryDates.size,
     last_collected_at,
   };
 }
@@ -1293,6 +1300,32 @@ apiRouter.post('/scraping/jobs/start', requireScraperAuth, async (req: Request, 
       return;
     }
     res.status(500).json({ detail: err instanceof Error ? err.message : 'Erreur scraping.' });
+  }
+});
+
+apiRouter.post('/scraping/import/amazon', requireScraperAuth, async (req: Request, res: Response) => {
+  const body = (req.body || {}) as {
+    content?: string;
+    format?: 'auto' | 'html' | 'json' | 'csv';
+    filename?: string;
+    website_url?: string;
+  };
+  try {
+    const job = await importAmazonLocalJob({
+      content: String(body.content || ''),
+      format: body.format,
+      filename: body.filename,
+      websiteUrl: body.website_url,
+    });
+    res.status(201).json(job);
+  } catch (err) {
+    if (err instanceof InvalidSourceError) {
+      res.status(400).json({ detail: err.message });
+      return;
+    }
+    res.status(500).json({
+      detail: err instanceof Error ? err.message : 'Erreur lors de l’import Amazon local.',
+    });
   }
 });
 

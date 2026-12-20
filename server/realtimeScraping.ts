@@ -320,8 +320,8 @@ function makeProgress(current: number, total: number | null, measurable: boolean
 
 export function parsePrice(rawText: string | null | undefined): number | null {
   if (!rawText) return null;
-  const match = rawText.match(/\d[\d\s\u00a0.,]*/);
-  if (!match) return null;
+  const match = rawText.match(/-?\d[\d\s\u00a0.,]*/);
+  if (!match || match[0].startsWith('-')) return null;
   let cleaned = match[0].replace(/[\s\u00a0]/g, '').replace(/^[.,]+|[.,]+$/g, '');
   if (!cleaned) return null;
 
@@ -2179,3 +2179,667 @@ export function exportScrapedResultsToJson(params: {
   return filePath;
 }
 
+function normalizeAvailabilityValue(raw: unknown): ScrapedCandidate['availability'] {
+  const txt = String(raw ?? '').trim().toLowerCase();
+  if (!txt) return 'unverified';
+  if (
+    txt.includes('out of stock') ||
+    txt.includes('rupture') ||
+    txt.includes('épuisé') ||
+    txt.includes('indisponible') ||
+    txt.includes('currently unavailable')
+  ) {
+    return 'out_of_stock';
+  }
+  if (txt.includes('low stock') || txt.includes('only ') || txt.includes('bientôt épuisé')) {
+    return 'low_stock';
+  }
+  if (txt.includes('in stock') || txt.includes('en stock') || txt.includes('disponible')) {
+    return 'in_stock';
+  }
+  return 'unverified';
+}
+
+function detectCurrencyFromRaw(rawPrice: string | null | undefined, explicitCurrency: unknown): string {
+  const exp = String(explicitCurrency ?? '').trim().toUpperCase();
+  if (exp === 'EUR' || exp === 'USD' || exp === 'MAD' || exp === 'GBP') return exp;
+  const p = String(rawPrice ?? '');
+  if (p.includes('€') || /\beur\b/i.test(p)) return 'EUR';
+  if (p.includes('$') || /\busd\b/i.test(p)) return 'USD';
+  if (p.includes('£') || /\bgbp\b/i.test(p)) return 'GBP';
+  if (/\b(mad|dh|dhs)\b/i.test(p)) return 'MAD';
+  return 'EUR';
+}
+
+function deriveAmazonModelRef(rawAsinOrId: unknown, title: string, sourceUrl: string): string {
+  const raw = String(rawAsinOrId ?? '').trim();
+  if (raw) {
+    return raw.toUpperCase().startsWith('ASIN-') ? raw.toUpperCase() : `ASIN-${raw.toUpperCase()}`;
+  }
+  const dpMatch = sourceUrl.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{8,12})/i);
+  if (dpMatch) return `ASIN-${dpMatch[1].toUpperCase()}`;
+  const slug = title.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+  return slug ? `ASIN-${slug}` : `ASIN-IMP-${Date.now()}`;
+}
+
+function sanitizeAmazonUrl(rawUrl: unknown, fallbackWebsite: string): string {
+  const raw = String(rawUrl ?? '').trim();
+  if (!raw) return fallbackWebsite;
+  try {
+    const u = new URL(raw, fallbackWebsite);
+    if (u.protocol === 'http:' || u.protocol === 'https:') {
+      return u.toString();
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return fallbackWebsite;
+}
+
+export function parseAmazonHtml(
+  html: string,
+  baseUrl = 'https://www.amazon.fr'
+): { items: ScrapedCandidate[]; rejectedCount: number } {
+  const $ = cheerio.load(html);
+  const items: ScrapedCandidate[] = [];
+  const seen = new Set<string>();
+  let rejectedCount = 0;
+
+  $('[data-asin]').each((_i, el) => {
+    const card = $(el);
+    const asin = (card.attr('data-asin') || '').trim();
+    if (!asin) return;
+
+    const titleEl = card.find('h2, .a-text-normal').first();
+    const priceEl = card.find('.a-price .a-offscreen, .a-price-whole').first();
+    const brandEl = card.find('.a-row .a-size-base-plus, .brand-name').first();
+    const linkEl = card.find('a[href]').first();
+    const imgEl = card.find('img').first();
+
+    const title = titleEl.text().replace(/\s+/g, ' ').trim();
+    const rawPriceText = priceEl.text().trim();
+    const price = parsePrice(rawPriceText);
+
+    if (!title || price === null) {
+      rejectedCount++;
+      return;
+    }
+
+    const rawHref = (linkEl.attr('href') || '').trim();
+    const sourceUrl = sanitizeAmazonUrl(rawHref || `/dp/${asin}`, baseUrl);
+    const modelRef = deriveAmazonModelRef(asin, title, sourceUrl);
+    const dedupKey = `${modelRef}|amazon`;
+    if (seen.has(dedupKey)) return;
+    seen.add(dedupKey);
+
+    const imgRaw = imgEl.attr('src') || null;
+    const imageUrl =
+      imgRaw && /^https?:\/\//i.test(imgRaw.trim()) ? imgRaw.trim() : null;
+
+    items.push({
+      name: title,
+      brand: brandEl.text().replace(/\s+/g, ' ').trim() || 'Non spécifiée',
+      model_ref: modelRef,
+      category: 'Non spécifiée',
+      price,
+      currency: detectCurrencyFromRaw(rawPriceText, undefined),
+      seller_name: 'Amazon EU Sarl',
+      platform: 'Amazon',
+      website_url: baseUrl,
+      source_url: sourceUrl,
+      availability: normalizeAvailabilityValue(card.text()),
+      description: null,
+      image_url: imageUrl,
+      collected_at: new Date().toISOString(),
+    });
+  });
+
+  // Fallback: single Amazon product detail page (/dp/ASIN)
+  if (items.length === 0) {
+    const title = $('#productTitle').first().text().replace(/\s+/g, ' ').trim();
+    const rawPriceText = $(
+      '#corePriceDisplay_desktop_feature_div .a-price .a-offscreen, #corePrice_feature_div .a-price .a-offscreen, #priceblock_ourprice, #priceblock_dealprice, #tp_price_block_total_price_ww .a-offscreen, .apexPriceToPay .a-offscreen'
+    )
+      .first()
+      .text()
+      .trim();
+    const price = parsePrice(rawPriceText);
+
+    const canonicalRaw = (
+      $('link[rel="canonical"]').attr('href') ||
+      $('meta[property="og:url"]').attr('content') ||
+      ''
+    ).trim();
+    const asinFromInput = (
+      $('input#ASIN').attr('value') ||
+      $('input[name="ASIN"]').attr('value') ||
+      $('[data-asin]').filter((_i, el) => Boolean($(el).attr('data-asin')?.trim())).first().attr('data-asin') ||
+      ''
+    ).trim();
+    const asinMatch = canonicalRaw.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/i);
+    const asin = asinFromInput || (asinMatch ? asinMatch[1].toUpperCase() : '');
+
+    if (title && price !== null) {
+      const effectiveBaseUrl = /amazon\.com/i.test(canonicalRaw)
+        ? 'https://www.amazon.com'
+        : /amazon\.fr/i.test(canonicalRaw)
+          ? 'https://www.amazon.fr'
+          : baseUrl;
+      const sourceUrl = sanitizeAmazonUrl(
+        canonicalRaw || (asin ? `/dp/${asin}` : effectiveBaseUrl),
+        effectiveBaseUrl
+      );
+      const modelRef = deriveAmazonModelRef(asin || undefined, title, sourceUrl);
+      const rawBrand = $('#bylineInfo, #brand').first().text().replace(/\s+/g, ' ').trim();
+      const brand = rawBrand
+        .replace(/^(?:Marque\s*:\s*|Brand\s*:\s*|Visiter la boutique\s*|Visit the\s*)/i, '')
+        .replace(/\s*Store$/i, '')
+        .trim();
+      const imgRaw =
+        $('#landingImage').attr('data-old-hires') ||
+        $('#landingImage').attr('src') ||
+        $('#imgBlkFront').attr('src') ||
+        $('meta[property="og:image"]').attr('content') ||
+        null;
+      const imageUrl =
+        imgRaw && /^https?:\/\//i.test(imgRaw.trim()) ? imgRaw.trim() : null;
+      const availabilityText = $('#availability').first().text().replace(/\s+/g, ' ').trim();
+      const bullets = $('#feature-bullets ul li span.a-list-item')
+        .map((_i, el) => $(el).text().replace(/\s+/g, ' ').trim())
+        .get()
+        .filter((t) => t.length > 0 && t.length < 300)
+        .slice(0, 5);
+
+      items.push({
+        name: title,
+        brand: brand || 'Non spécifiée',
+        model_ref: modelRef,
+        category: 'Non spécifiée',
+        price,
+        currency: detectCurrencyFromRaw(
+          rawPriceText,
+          effectiveBaseUrl.includes('amazon.com') ? 'USD' : 'EUR'
+        ),
+        seller_name: effectiveBaseUrl.includes('amazon.com') ? 'Amazon US' : 'Amazon EU Sarl',
+        platform: 'Amazon',
+        website_url: effectiveBaseUrl,
+        source_url: sourceUrl,
+        availability: normalizeAvailabilityValue(availabilityText),
+        description: bullets.length > 0 ? bullets.join(' • ') : null,
+        image_url: imageUrl,
+        collected_at: new Date().toISOString(),
+      });
+    } else if (title || rawPriceText) {
+      rejectedCount++;
+    }
+  }
+
+  return { items, rejectedCount };
+}
+
+function normalizeAmazonRecordObject(
+  rec: Record<string, unknown>,
+  baseUrl: string
+): ScrapedCandidate | null {
+  const title = String(rec.title ?? rec.name ?? '').replace(/\s+/g, ' ').trim();
+  const rawPrice = rec.current_price ?? rec.price;
+  const price =
+    typeof rawPrice === 'number'
+      ? Number.isFinite(rawPrice) && rawPrice > 0
+        ? Number(rawPrice.toFixed(2))
+        : null
+      : parsePrice(typeof rawPrice === 'string' ? rawPrice : null);
+
+  if (!title || price === null) return null;
+
+  const sourceUrl = sanitizeAmazonUrl(rec.product_url ?? rec.url ?? rec.source_url, baseUrl);
+  const modelRef = deriveAmazonModelRef(rec.asin ?? rec.product_id ?? rec.model_ref, title, sourceUrl);
+  const brandRaw = String(rec.brand ?? '').trim();
+  const catRaw = String(rec.category ?? '').trim();
+  const sellerRaw = String(rec.seller ?? rec.seller_name ?? '').trim();
+  const descRaw = rec.description != null ? String(rec.description).trim() : '';
+  const imgRaw = rec.image_url ?? rec.image;
+  const imageUrl =
+    typeof imgRaw === 'string' && /^https?:\/\//i.test(imgRaw.trim()) ? imgRaw.trim() : null;
+  const currency = detectCurrencyFromRaw(
+    typeof rawPrice === 'string' ? rawPrice : null,
+    rec.currency
+  );
+  const websiteUrl =
+    sourceUrl.includes('amazon.com')
+      ? 'https://www.amazon.com'
+      : baseUrl;
+
+  return {
+    name: title,
+    brand: brandRaw || 'Non spécifiée',
+    model_ref: modelRef,
+    category: catRaw ? normalizeCategory(catRaw) : 'Non spécifiée',
+    price,
+    currency,
+    seller_name: sellerRaw || (websiteUrl.includes('amazon.com') ? 'Amazon US' : 'Amazon EU Sarl'),
+    platform: 'Amazon',
+    website_url: websiteUrl,
+    source_url: sourceUrl,
+    availability: normalizeAvailabilityValue(rec.availability),
+    description: descRaw || null,
+    image_url: imageUrl,
+    collected_at: toIsoUtcTimestamp(rec.scraped_at ?? rec.collected_at ?? rec.extracted_at),
+  };
+}
+
+export function parseAmazonJson(
+  content: string,
+  baseUrl = 'https://www.amazon.fr'
+): { items: ScrapedCandidate[]; rejectedCount: number } {
+  const parsed = JSON.parse(content) as unknown;
+  let records: unknown[] = [];
+  if (Array.isArray(parsed)) {
+    records = parsed;
+  } else if (parsed && typeof parsed === 'object') {
+    const obj = parsed as Record<string, unknown>;
+    if (Array.isArray(obj.products)) records = obj.products;
+    else if (Array.isArray(obj.items)) records = obj.items;
+    else records = [obj];
+  }
+
+  const items: ScrapedCandidate[] = [];
+  const seen = new Set<string>();
+  let rejectedCount = 0;
+
+  for (const r of records) {
+    if (!r || typeof r !== 'object') {
+      rejectedCount++;
+      continue;
+    }
+    const candidate = normalizeAmazonRecordObject(r as Record<string, unknown>, baseUrl);
+    if (!candidate) {
+      rejectedCount++;
+      continue;
+    }
+    if (seen.has(candidate.model_ref)) continue;
+    seen.add(candidate.model_ref);
+    items.push(candidate);
+  }
+
+  return { items, rejectedCount };
+}
+
+function splitCsvLine(line: string, delimiter: string): string[] {
+  const result: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === delimiter && !inQuotes) {
+      result.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  result.push(current.trim());
+  return result;
+}
+
+export function parseAmazonCsv(
+  content: string,
+  baseUrl = 'https://www.amazon.fr'
+): { items: ScrapedCandidate[]; rejectedCount: number } {
+  const lines = content
+    .replace(/^\uFEFF/, '')
+    .split(/\r?\n/)
+    .filter((l) => l.trim().length > 0);
+  if (lines.length < 2) {
+    return { items: [], rejectedCount: lines.length === 1 ? 0 : 0 };
+  }
+  const delimiter = lines[0].includes(';') && !lines[0].includes(',') ? ';' : ',';
+  const headers = splitCsvLine(lines[0], delimiter).map((h) => h.toLowerCase());
+
+  const items: ScrapedCandidate[] = [];
+  const seen = new Set<string>();
+  let rejectedCount = 0;
+
+  for (let idx = 1; idx < lines.length; idx++) {
+    const cols = splitCsvLine(lines[idx], delimiter);
+    const rec: Record<string, unknown> = {};
+    for (let c = 0; c < headers.length; c++) {
+      if (headers[c]) rec[headers[c]] = cols[c] ?? '';
+    }
+    const candidate = normalizeAmazonRecordObject(rec, baseUrl);
+    if (!candidate) {
+      rejectedCount++;
+      continue;
+    }
+    if (seen.has(candidate.model_ref)) continue;
+    seen.add(candidate.model_ref);
+    items.push(candidate);
+  }
+
+  return { items, rejectedCount };
+}
+
+export async function importAmazonLocalJob(params: {
+  content: string;
+  format?: 'auto' | 'html' | 'json' | 'csv';
+  filename?: string;
+  websiteUrl?: string;
+}): Promise<LiveJobRecord> {
+  const rawContent = String(params.content ?? '').trim();
+  if (!rawContent) {
+    throw new InvalidSourceError('Contenu du fichier vide.');
+  }
+
+  const lowerName = (params.filename || '').trim().toLowerCase();
+  let fmt = params.format && params.format !== 'auto' ? params.format : 'auto';
+  if (fmt === 'auto') {
+    if (lowerName.endsWith('.json') || rawContent.startsWith('{') || rawContent.startsWith('[')) {
+      fmt = 'json';
+    } else if (lowerName.endsWith('.csv')) {
+      fmt = 'csv';
+    } else if (lowerName.endsWith('.html') || lowerName.endsWith('.htm') || rawContent.includes('<')) {
+      fmt = 'html';
+    } else {
+      fmt = 'csv';
+    }
+  }
+
+  const baseUrl =
+    params.websiteUrl && /^https?:\/\/(www\.)?amazon\.(fr|com)/i.test(params.websiteUrl.trim())
+      ? params.websiteUrl.trim()
+      : 'https://www.amazon.fr';
+
+  let parsed: { items: ScrapedCandidate[]; rejectedCount: number };
+  try {
+    if (fmt === 'json') parsed = parseAmazonJson(rawContent, baseUrl);
+    else if (fmt === 'csv') parsed = parseAmazonCsv(rawContent, baseUrl);
+    else parsed = parseAmazonHtml(rawContent, baseUrl);
+  } catch (err) {
+    throw new InvalidSourceError(
+      `Impossible de lire le fichier ${fmt.toUpperCase()} : ${err instanceof Error ? err.message : 'format invalide'}`
+    );
+  }
+
+  const source: ScrapingSourceId = 'amazon';
+  const pool = getPgPool();
+  const startedIso = new Date().toISOString();
+  const pgId = pool ? await createJobInPg(pool, source, startedIso) : null;
+  const maxStoreId = dataStore.scrapingJobs.reduce((m, j) => Math.max(m, j.id), 0);
+  const maxRuntimeId = Array.from(runtimeJobs.keys()).reduce((m, id) => Math.max(m, id), 0);
+  const jobId = pgId ?? Math.max(maxStoreId, maxRuntimeId) + 1;
+
+  const counters = defaultCounters();
+  counters.rejected_count = parsed.rejectedCount;
+  counters.pages_visited = 1;
+  const errors: string[] = [];
+
+  const initialRecord: LiveJobRecord = {
+    id: jobId,
+    source,
+    status: 'running',
+    monitor_status: 'RUNNING',
+    started_at: startedIso,
+    finished_at: null,
+    duration_seconds: null,
+    elapsed_seconds: 0,
+    heartbeat_at: startedIso,
+    last_checked_at: startedIso,
+    products_collected: 0,
+    products_examined: 0,
+    prices_detected: 0,
+    price_changes: 0,
+    prices_unchanged: 0,
+    rejected_count: parsed.rejectedCount,
+    verification_writes: 0,
+    pages_visited: 1,
+    error_count: 0,
+    errors: null,
+    current_activity: `Import local conforme Amazon (${fmt.toUpperCase()})`,
+    progress: makeProgress(0, parsed.items.length || null, parsed.items.length > 0),
+  };
+
+  const entry: RuntimeJobEntry = {
+    record: initialRecord,
+    events: [],
+    lastSeq: 0,
+    terminal: false,
+  };
+  runtimeJobs.set(jobId, entry);
+  dataStore.scrapingJobs.unshift(initialRecord);
+  dataStore.revisionCounter++;
+
+  emitJobEvent(jobId, {
+    event: 'job_created',
+    source,
+    status: 'running',
+    monitorStatus: 'RUNNING',
+    activity: `Job #${jobId} créé (import local conforme Amazon · ${fmt.toUpperCase()})`,
+    counters,
+    progress: makeProgress(0, parsed.items.length || null, parsed.items.length > 0),
+    data: { mode: 'local_compliant_import', format: fmt, filename: params.filename || null },
+    timestamp: startedIso,
+  });
+
+  if (parsed.rejectedCount > 0) {
+    emitJobEvent(jobId, {
+      event: 'warning',
+      source,
+      status: 'running',
+      monitorStatus: 'RUNNING',
+      activity: `${parsed.rejectedCount} ligne(s)/carte(s) Amazon rejetée(s) (titre ou prix invalide).`,
+      counters,
+      progress: makeProgress(0, parsed.items.length || null, parsed.items.length > 0),
+    });
+  }
+
+  if (parsed.items.length === 0) {
+    const emptyMsg =
+      fmt === 'html'
+        ? 'Aucun produit Amazon valide détecté dans le fichier HTML. Utilisez une page de résultats (/s?k=...) ou une fiche produit (/dp/ASIN), pas la page d’accueil.'
+        : `Aucun produit Amazon valide détecté dans le fichier ${fmt.toUpperCase()}.`;
+    errors.push(emptyMsg);
+    const finishedIso = new Date().toISOString();
+    entry.record.errors = emptyMsg;
+    if (pool) {
+      await syncJobCountersToPg(pool, jobId, counters, {
+        status: 'failed',
+        finishedAt: finishedIso,
+        errors: emptyMsg,
+        productsCollected: 0,
+      });
+    }
+    emitJobEvent(jobId, {
+      event: 'job_completed',
+      source,
+      status: 'failed',
+      monitorStatus: 'FAILED',
+      activity: emptyMsg,
+      counters,
+      progress: makeProgress(0, 0, false),
+      data: { errors },
+      timestamp: finishedIso,
+    });
+    return { ...entry.record };
+  }
+
+  let dbPersistenceConfirmed = false;
+  if (!pool) {
+    const warnMsg =
+      'DATABASE_URL non configurée : import appliqué en mémoire runtime locale uniquement (non persisté dans Neon PostgreSQL).';
+    errors.push(warnMsg);
+    emitJobEvent(jobId, {
+      event: 'warning',
+      source,
+      status: 'running',
+      monitorStatus: 'RUNNING',
+      activity: warnMsg,
+      counters,
+      progress: makeProgress(0, parsed.items.length, true),
+    });
+  }
+
+  let persistedCount = 0;
+  for (let idx = 0; idx < parsed.items.length; idx++) {
+    const item = parsed.items[idx];
+    const progress = makeProgress(idx + 1, parsed.items.length, true);
+    counters.products_examined += 1;
+
+    emitJobEvent(jobId, {
+      event: 'product_examined',
+      source,
+      status: 'running',
+      monitorStatus: 'RUNNING',
+      activity: `Import Amazon : ${item.name.slice(0, 70)} (${idx + 1}/${parsed.items.length})`,
+      counters,
+      progress,
+      data: { model_ref: item.model_ref, source_url: item.source_url },
+    });
+
+    let productId = 0;
+    let priceChanged = false;
+    let previousPrice: number | null = null;
+    let comparisonResult: string | null = null;
+
+    if (pool) {
+      const res = await persistCandidateToPg(pool, source, jobId, item, 'completed');
+      productId = res.productId;
+      priceChanged = res.priceChanged;
+      previousPrice = res.previousPrice;
+      comparisonResult = res.comparisonResult;
+      persistCandidateInMemory(source, item);
+    } else {
+      const res = persistCandidateInMemory(source, item);
+      productId = res.productId;
+      priceChanged = res.priceChanged;
+      previousPrice = res.previousPrice;
+    }
+
+    counters.prices_detected += 1;
+    emitJobEvent(jobId, {
+      event: 'price_detected',
+      source,
+      status: 'running',
+      monitorStatus: 'RUNNING',
+      activity: `Prix détecté (${item.model_ref}) : ${item.price.toFixed(2)} ${item.currency}`,
+      counters,
+      progress,
+      data: {
+        product_id: productId,
+        model_ref: item.model_ref,
+        price: item.price,
+        currency: item.currency,
+        availability: item.availability,
+      },
+    });
+
+    if (priceChanged) {
+      counters.price_changes += 1;
+      emitJobEvent(jobId, {
+        event: 'price_changed',
+        source,
+        status: 'running',
+        monitorStatus: 'RUNNING',
+        activity: `Variation de prix pour ${item.model_ref} : ${previousPrice?.toFixed(2)} → ${item.price.toFixed(2)} ${item.currency}`,
+        counters,
+        progress,
+        data: {
+          product_id: productId,
+          model_ref: item.model_ref,
+          previous_price: previousPrice,
+          new_price: item.price,
+          currency: item.currency,
+        },
+      });
+    } else if (previousPrice !== null) {
+      counters.prices_unchanged += 1;
+    }
+
+    if (pool && comparisonResult !== null) {
+      counters.verification_writes += 1;
+      emitJobEvent(jobId, {
+        event: 'observation_persisted',
+        source,
+        status: 'running',
+        monitorStatus: 'RUNNING',
+        activity: `Observation Amazon persistée en PostgreSQL (${item.model_ref})`,
+        counters,
+        progress,
+        data: {
+          product_id: productId,
+          model_ref: item.model_ref,
+          comparison_result: comparisonResult,
+          verification_writes: counters.verification_writes,
+        },
+      });
+    }
+
+    persistedCount += 1;
+  }
+
+  if (pool) {
+    const pgUpdated = await syncJobCountersToPg(pool, jobId, counters, {
+      productsCollected: persistedCount,
+    });
+    dbPersistenceConfirmed =
+      pgUpdated && (persistedCount === 0 || counters.verification_writes >= persistedCount);
+  }
+
+  const finalStatus =
+    dbPersistenceConfirmed && errors.length === 0 && parsed.rejectedCount === 0
+      ? 'completed'
+      : 'partial_success';
+  const finalMonitorStatus = mapMonitorStatus(finalStatus, true);
+  const finishedIso = new Date().toISOString();
+  const errText = errors.length > 0 ? errors.join('\n') : null;
+  entry.record.products_collected = persistedCount;
+  entry.record.errors = errText;
+
+  if (pool) {
+    await syncJobCountersToPg(pool, jobId, counters, {
+      status: finalStatus,
+      finishedAt: finishedIso,
+      errors: errText,
+      productsCollected: persistedCount,
+    });
+  }
+
+  try {
+    exportScrapedResultsToJson({
+      jobId,
+      source,
+      status: finalStatus,
+      products: parsed.items,
+      errors,
+      scrapedAt: finishedIso,
+    });
+  } catch (err) {
+    console.warn(`[ScrapingService] Failed to export Amazon import JSON for job ${jobId}:`, err);
+  }
+
+  emitJobEvent(jobId, {
+    event: 'job_completed',
+    source,
+    status: finalStatus,
+    monitorStatus: finalMonitorStatus,
+    activity: `Import local Amazon terminé (${finalMonitorStatus}) · ${persistedCount} produit(s) importé(s), ${counters.verification_writes} écriture(s) PostgreSQL`,
+    counters,
+    progress: makeProgress(persistedCount, persistedCount, true),
+    data: {
+      products_collected: persistedCount,
+      db_writes_confirmed: dbPersistenceConfirmed,
+      mode: 'local_compliant_import',
+      format: fmt,
+      errors,
+    },
+    timestamp: finishedIso,
+  });
+
+  return { ...entry.record };
+}

@@ -17,7 +17,22 @@ export function CategoryDistributionChart({
     return acc;
   }, {});
 
-  const data = Object.entries(counts).map(([name, value]) => ({ name, value }));
+  const data = Object.entries(counts)
+    .map(([name, value]) => ({ name, value }))
+    .sort((a, b) => b.value - a.value);
+
+  if (data.length === 0) {
+    return (
+      <div
+        className="w-full flex items-center justify-center text-center px-4 text-xs text-[var(--text-muted)]"
+        style={{ height }}
+      >
+        Aucune catégorie vérifiée disponible pour le moment.
+      </div>
+    );
+  }
+
+  const total = data.reduce((sum, d) => sum + d.value, 0);
 
   return (
     <div className="w-full" style={{ height }}>
@@ -44,6 +59,11 @@ export function CategoryDistributionChart({
               borderRadius: '0.75rem',
               fontSize: '12px',
               color: 'var(--text-primary)',
+            }}
+            formatter={(value) => {
+              const n = Number(value ?? 0);
+              const pct = total > 0 ? ((n / total) * 100).toFixed(1) : '0.0';
+              return [`${n} produit(s) (${pct}%)`, ''];
             }}
           />
           <Legend wrapperStyle={{ fontSize: '12px' }} />

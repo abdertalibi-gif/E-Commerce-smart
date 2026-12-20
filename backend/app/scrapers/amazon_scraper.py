@@ -102,6 +102,79 @@ class AmazonScraper(BaseScraper):
             if validated:
                 items.append(validated)
 
+        if not items:
+            title_el = soup.select_one("#productTitle")
+            price_el = soup.select_one(
+                "#corePriceDisplay_desktop_feature_div .a-price .a-offscreen, "
+                "#corePrice_feature_div .a-price .a-offscreen, "
+                "#priceblock_ourprice, #priceblock_dealprice, "
+                "#tp_price_block_total_price_ww .a-offscreen, .apexPriceToPay .a-offscreen"
+            )
+            if title_el and price_el:
+                raw_price_text = price_el.get_text(strip=True)
+                price = self.parse_price(raw_price_text)
+                if price is not None:
+                    canonical_el = soup.select_one('link[rel="canonical"], meta[property="og:url"]')
+                    canonical_raw = ""
+                    if canonical_el:
+                        canonical_raw = str(
+                            canonical_el.get("href") or canonical_el.get("content") or ""
+                        ).strip()
+                    asin_el = soup.select_one('input#ASIN, input[name="ASIN"]')
+                    asin = str(asin_el.get("value") or "").strip() if asin_el else ""
+                    if not asin and canonical_raw:
+                        m_asin = re.search(r"/(?:dp|gp/product)/([A-Z0-9]{10})", canonical_raw, re.IGNORECASE)
+                        if m_asin:
+                            asin = m_asin.group(1).upper()
+                    effective_base = (
+                        "https://www.amazon.com"
+                        if "amazon.com" in canonical_raw.lower()
+                        else website_url
+                    )
+                    product_url = canonical_raw or (f"{effective_base.rstrip('/')}/dp/{asin}" if asin else None)
+                    brand_el = soup.select_one("#bylineInfo, #brand")
+                    raw_brand = brand_el.get_text(" ", strip=True) if brand_el else ""
+                    brand = re.sub(
+                        r"^(?:Marque\s*:\s*|Brand\s*:\s*|Visiter la boutique\s*|Visit the\s*)",
+                        "",
+                        raw_brand,
+                        flags=re.IGNORECASE,
+                    )
+                    brand = re.sub(r"\s*Store$", "", brand, flags=re.IGNORECASE).strip()
+                    img_el = soup.select_one("#landingImage, #imgBlkFront")
+                    img_url = None
+                    if img_el:
+                        cand_img = str(img_el.get("data-old-hires") or img_el.get("src") or "").strip()
+                        if cand_img.startswith("http"):
+                            img_url = cand_img
+                    currency = "USD" if ("$" in raw_price_text or "amazon.com" in effective_base.lower()) else "EUR"
+                    avail_el = soup.select_one("#availability")
+                    avail_raw = avail_el.get_text(" ", strip=True).lower() if avail_el else ""
+                    availability = (
+                        "in_stock"
+                        if ("in stock" in avail_raw or "en stock" in avail_raw)
+                        else ("out_of_stock" if ("unavailable" in avail_raw or "rupture" in avail_raw or "indisponible" in avail_raw) else "unverified")
+                    )
+                    model_ref = f"ASIN-{asin}" if asin else f"AMZ-{re.sub(r'[^A-Z0-9]+', '', title_el.get_text(strip=True).upper())[:12]}"
+                    candidate = ScrapedProduct(
+                        name=title_el.get_text(" ", strip=True),
+                        brand=brand or "Non spécifiée",
+                        model_ref=model_ref,
+                        external_id=asin or None,
+                        category="Non spécifiée",
+                        price=price,
+                        currency=currency,
+                        seller_name="Amazon US" if "amazon.com" in effective_base.lower() else "Amazon EU Sarl",
+                        platform="Amazon",
+                        website_url=effective_base,
+                        source_url=product_url,
+                        availability=availability,
+                        image_url=img_url,
+                    )
+                    validated = self.validate_product(candidate)
+                    if validated:
+                        items.append(validated)
+
         return self.deduplicate_products(items)
 
     def scrape(self, target_url: Optional[str] = None, max_pages: int = 1) -> ScrapeResult:

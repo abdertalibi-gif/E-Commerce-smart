@@ -444,4 +444,149 @@ describe('Node/Express Real-Time Scraping Monitor & SSE', () => {
     });
     expect(badSourceRes.status).toBe(400);
   });
+
+  it('imports authorized local Amazon HTML, JSON, and CSV snapshots without bypassing ToS', async () => {
+    const sampleHtml = `
+      <div data-asin="B0CL5KNB9M">
+        <span class="brand-name">Logitech</span>
+        <h2><a href="/dp/B0CL5KNB9M">Logitech MX Master 3S</a></h2>
+        <span class="a-price"><span class="a-offscreen">99,99 €</span></span>
+      </div>
+      <div data-asin="B0BADPRICE">
+        <h2><a href="/dp/B0BADPRICE">Invalid Item</a></h2>
+        <span class="a-price"><span class="a-offscreen">-15 €</span></span>
+      </div>
+    `;
+    const htmlRes = await fetch(`${baseUrl}/scraping/import/amazon`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${TEST_API_KEY}`,
+      },
+      body: JSON.stringify({
+        filename: 'amazon_snapshot.html',
+        content: sampleHtml,
+      }),
+    });
+    expect(htmlRes.status).toBe(201);
+    const htmlJob = (await htmlRes.json()) as {
+      source: string;
+      products_collected: number;
+      rejected_count: number;
+      status: string;
+    };
+    expect(htmlJob.source).toBe('amazon');
+    expect(htmlJob.products_collected).toBe(1);
+    expect(htmlJob.rejected_count).toBe(1);
+    expect(htmlJob.status).toBe('partial_success');
+
+    const jsonRes = await fetch(`${baseUrl}/scraping/import/amazon`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${TEST_API_KEY}`,
+      },
+      body: JSON.stringify({
+        filename: 'amazon_export.json',
+        content: JSON.stringify([
+          {
+            asin: 'B09XS7JWHH',
+            title: 'Sony WH-1000XM5',
+            current_price: 329.0,
+            currency: 'EUR',
+            product_url: 'https://www.amazon.fr/dp/B09XS7JWHH',
+          },
+        ]),
+      }),
+    });
+    expect(jsonRes.status).toBe(201);
+    const jsonJob = (await jsonRes.json()) as { products_collected: number; source: string };
+    expect(jsonJob.source).toBe('amazon');
+    expect(jsonJob.products_collected).toBe(1);
+
+    const csvRes = await fetch(`${baseUrl}/scraping/import/amazon`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${TEST_API_KEY}`,
+      },
+      body: JSON.stringify({
+        filename: 'amazon_export.csv',
+        content: 'asin,title,price,currency\nB0TESTCSV1,Test Cable,12.50,EUR\nB0BADCSV,Zero Price,0,EUR',
+      }),
+    });
+    expect(csvRes.status).toBe(201);
+    const csvJob = (await csvRes.json()) as {
+      products_collected: number;
+      rejected_count: number;
+    };
+    expect(csvJob.products_collected).toBe(1);
+    expect(csvJob.rejected_count).toBe(1);
+  });
+
+  it('imports single Amazon /dp/ASIN product detail page HTML and rejects homepage HTML clearly', async () => {
+    const dpHtml = `
+      <html>
+        <head>
+          <link rel="canonical" href="https://www.amazon.com/dp/B0D1XD1ZV3" />
+        </head>
+        <body>
+          <input id="ASIN" value="B0D1XD1ZV3" />
+          <span id="productTitle">Apple AirPods Pro 2 Wireless Earbuds</span>
+          <a id="bylineInfo">Visit the Apple Store</a>
+          <div id="corePriceDisplay_desktop_feature_div">
+            <span class="a-price"><span class="a-offscreen">$189.99</span></span>
+          </div>
+          <div id="availability"><span>In Stock</span></div>
+          <img id="landingImage" src="https://m.media-amazon.com/images/I/61f1YfTkTDL._AC_SL1500_.jpg" />
+          <div id="feature-bullets">
+            <ul>
+              <li><span class="a-list-item">Active Noise Cancellation</span></li>
+            </ul>
+          </div>
+        </body>
+      </html>
+    `;
+    const dpRes = await fetch(`${baseUrl}/scraping/import/amazon`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${TEST_API_KEY}`,
+      },
+      body: JSON.stringify({
+        filename: 'airpods_dp.html',
+        content: dpHtml,
+      }),
+    });
+    expect(dpRes.status).toBe(201);
+    const dpJob = (await dpRes.json()) as {
+      source: string;
+      products_collected: number;
+      status: string;
+    };
+    expect(dpJob.source).toBe('amazon');
+    expect(dpJob.products_collected).toBe(1);
+    expect(dpJob.status).toBe('partial_success');
+
+    const homeRes = await fetch(`${baseUrl}/scraping/import/amazon`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${TEST_API_KEY}`,
+      },
+      body: JSON.stringify({
+        filename: 'amazon_home.html',
+        content: '<html><head><title>Amazon.com</title></head><body><h1>Categories</h1></body></html>',
+      }),
+    });
+    expect(homeRes.status).toBe(201);
+    const homeJob = (await homeRes.json()) as {
+      products_collected: number;
+      status: string;
+      errors: string | null;
+    };
+    expect(homeJob.products_collected).toBe(0);
+    expect(homeJob.status).toBe('failed');
+    expect(homeJob.errors || '').toContain('/dp/ASIN');
+  });
 });

@@ -1,5 +1,5 @@
-import { useCallback, useRef, useState } from 'react';
-import { ExternalLink, Eye, Play, RefreshCw, Settings2 } from 'lucide-react';
+import { useCallback, useRef, useState, type ChangeEvent } from 'react';
+import { ExternalLink, Eye, Play, RefreshCw, Settings2, Upload } from 'lucide-react';
 import type { Language, LiveDataSourceItem } from '../types';
 import { formatDateShort, safeExternalUrl } from '../lib/utils';
 import { getUiCopy } from '../lib/i18n';
@@ -74,11 +74,14 @@ export function DataSourcesPage({
   const [scraperKey, setScraperKey] = useState('');
   const [selectedSource, setSelectedSource] = useState<ScrapingSourceId>('jumia');
   const [startingSource, setStartingSource] = useState<string | null>(null);
+  const [importingAmazon, setImportingAmazon] = useState(false);
+  const [amazonFile, setAmazonFile] = useState<{ name: string; content: string } | null>(null);
   const [triggerError, setTriggerError] = useState<string | null>(null);
   const [triggerSuccess, setTriggerSuccess] = useState<string | null>(null);
   const [proxyStatusOverride, setProxyStatusOverride] = useState<ProxyStatusInfo | null>(null);
   const [checkingProxy, setCheckingProxy] = useState(false);
   const startInFlightRef = useRef(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const liveQuery = useAsyncData(async () => {
     const [sources, jobs, health, refreshStatus, proxyStatus] = await Promise.all([
@@ -169,6 +172,72 @@ export function DataSourcesPage({
     } finally {
       startInFlightRef.current = false;
       setStartingSource(null);
+    }
+  };
+
+  const handleAmazonFileSelect = async (e: ChangeEvent<HTMLInputElement>) => {
+    setTriggerError(null);
+    setTriggerSuccess(null);
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 8 * 1024 * 1024) {
+      setTriggerError(
+        lang === 'fr'
+          ? 'Fichier trop volumineux (max 8 Mo).'
+          : 'File is too large (max 8 MB).'
+      );
+      e.target.value = '';
+      return;
+    }
+    try {
+      const content = await file.text();
+      setAmazonFile({ name: file.name, content });
+    } catch {
+      setTriggerError(
+        lang === 'fr'
+          ? 'Impossible de lire le fichier sélectionné.'
+          : 'Unable to read the selected file.'
+      );
+    }
+  };
+
+  const handleImportAmazon = async () => {
+    if (!amazonFile || importingAmazon) return;
+    setTriggerError(null);
+    setTriggerSuccess(null);
+    const authRequired = Boolean(liveQuery.data?.health.auth_required);
+    if (authRequired && !scraperKey.trim()) {
+      setTriggerError(
+        lang === 'fr'
+          ? 'Veuillez saisir la clé SCRAPER_API_KEY côté serveur.'
+          : 'Please enter the server SCRAPER_API_KEY.'
+      );
+      return;
+    }
+    setImportingAmazon(true);
+    try {
+      const job = await intelligenceService.importAmazonSnapshot(
+        {
+          content: amazonFile.content,
+          format: 'auto',
+          filename: amazonFile.name,
+        },
+        scraperKey.trim(),
+        apiBaseUrl
+      );
+      setTriggerSuccess(
+        lang === 'fr'
+          ? `Job #${job.id} (amazon · import local) terminé — ${job.productsCollected} produit(s) traité(s).`
+          : `Job #${job.id} (amazon · local import) finished — ${job.productsCollected} product(s) processed.`
+      );
+      setAmazonFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      await monitor.inspectJobById(job.id).catch(() => {});
+      liveQuery.reload();
+    } catch (err: unknown) {
+      setTriggerError(err instanceof Error ? err.message : 'Erreur lors de l’import Amazon.');
+    } finally {
+      setImportingAmazon(false);
     }
   };
 
@@ -312,7 +381,7 @@ export function DataSourcesPage({
               className="h-9 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 text-xs font-medium text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[#6366F1]/50"
             >
               <option value="jumia">Jumia Maroc (jumia)</option>
-              <option value="amazon">Amazon (BLOCKED — PA-API 5.0 required)</option>
+              <option value="amazon">Amazon (import local autorisé — live BLOCKED PA-API 5.0)</option>
             </select>
             {authRequired && (
               <Input
@@ -341,6 +410,47 @@ export function DataSourcesPage({
               {lang === 'fr' ? 'Actualiser' : 'Refresh'}
             </Button>
           </div>
+          {selectedSourceBlocked && (
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3 space-y-2.5 text-xs">
+              <div className="text-[var(--text-secondary)] leading-relaxed">
+                {lang === 'fr'
+                  ? 'Le scraping HTML direct d’Amazon est suspendu (ToS, robots.txt et anti-bot/CAPTCHA ; PA-API 5.0 requise pour le flux temps réel). Pour alimenter Amazon en local sans SCRAPER_API_KEY, importez une page de résultats (/s?k=...), une fiche produit (/dp/ASIN) en .html, ou un export .json / .csv autorisé :'
+                  : 'Direct HTML scraping of Amazon is paused (ToS, robots.txt, anti-bot/CAPTCHA; PA-API 5.0 required for live requests). To load authorized Amazon data locally without SCRAPER_API_KEY, import a search results page (/s?k=...), a product page (/dp/ASIN) as .html, or a .json / .csv export:'}
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".html,.htm,.json,.csv"
+                  aria-label={lang === 'fr' ? 'Fichier Amazon local' : 'Local Amazon file'}
+                  onChange={handleAmazonFileSelect}
+                  className="text-xs text-[var(--text-secondary)] file:mr-2.5 file:rounded-md file:border file:border-[var(--border-subtle)] file:bg-[var(--bg-muted)] file:px-2.5 file:py-1 file:text-xs file:font-medium file:text-[var(--text-primary)] hover:file:bg-[var(--bg-elevated)]"
+                />
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={!amazonFile || importingAmazon}
+                  onClick={() => {
+                    void handleImportAmazon();
+                  }}
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  {importingAmazon
+                    ? lang === 'fr'
+                      ? 'Import en cours…'
+                      : 'Importing…'
+                    : lang === 'fr'
+                      ? 'Importer Amazon'
+                      : 'Import Amazon'}
+                </Button>
+                {amazonFile && (
+                  <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                    {amazonFile.name}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
           {triggerError && (
             <div className="text-xs text-[#EF4444] font-medium">{triggerError}</div>
           )}
