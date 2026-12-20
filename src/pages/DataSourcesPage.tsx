@@ -78,6 +78,8 @@ export function DataSourcesPage({
   const [amazonFile, setAmazonFile] = useState<{ name: string; content: string } | null>(null);
   const [triggerError, setTriggerError] = useState<string | null>(null);
   const [triggerSuccess, setTriggerSuccess] = useState<string | null>(null);
+  const [stuckJobId, setStuckJobId] = useState<number | null>(null);
+  const [resettingJob, setResettingJob] = useState(false);
   const [proxyStatusOverride, setProxyStatusOverride] = useState<ProxyStatusInfo | null>(null);
   const [checkingProxy, setCheckingProxy] = useState(false);
   const startInFlightRef = useRef(false);
@@ -134,6 +136,8 @@ export function DataSourcesPage({
     if (startInFlightRef.current) return;
     setTriggerError(null);
     setTriggerSuccess(null);
+    setStuckJobId(null);
+
     const authRequired = Boolean(liveQuery.data?.health.auth_required);
     if (authRequired && !scraperKey.trim()) {
       setTriggerError(
@@ -164,6 +168,7 @@ export function DataSourcesPage({
       if (err instanceof BackendConnectionError && err.status === 409) {
         setTriggerError(err.message);
         if (err.activeJobId) {
+          setStuckJobId(err.activeJobId);
           await monitor.inspectJobById(err.activeJobId).catch(() => {});
         }
       } else {
@@ -172,6 +177,25 @@ export function DataSourcesPage({
     } finally {
       startInFlightRef.current = false;
       setStartingSource(null);
+    }
+  };
+
+  const handleResetStuckJob = async (jobId: number) => {
+    setResettingJob(true);
+    try {
+      await intelligenceService.cancelScrapingJob(jobId, scraperKey.trim(), apiBaseUrl);
+      setTriggerSuccess(
+        lang === 'fr'
+          ? `Job #${jobId} réinitialisé. Vous pouvez relancer la collecte.`
+          : `Job #${jobId} reset. You can now restart collection.`
+      );
+      setTriggerError(null);
+      setStuckJobId(null);
+      liveQuery.reload();
+    } catch (err) {
+      setTriggerError(err instanceof Error ? err.message : 'Erreur lors du déblocage.');
+    } finally {
+      setResettingJob(false);
     }
   };
 
@@ -452,7 +476,25 @@ export function DataSourcesPage({
             </div>
           )}
           {triggerError && (
-            <div className="text-xs text-[#EF4444] font-medium">{triggerError}</div>
+            <div className="flex flex-wrap items-center justify-between gap-2.5 text-xs text-[#EF4444] bg-[#EF4444]/10 border border-[#EF4444]/20 p-2.5 rounded-lg">
+              <span className="font-medium">{triggerError}</span>
+              {stuckJobId && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={resettingJob}
+                  onClick={() => void handleResetStuckJob(stuckJobId)}
+                >
+                  {resettingJob
+                    ? lang === 'fr'
+                      ? 'Déblocage en cours…'
+                      : 'Unblocking…'
+                    : lang === 'fr'
+                      ? `Débloquer le Job #${stuckJobId}`
+                      : `Unblock Job #${stuckJobId}`}
+                </Button>
+              )}
+            </div>
           )}
           {triggerSuccess && (
             <div className="text-xs text-[#10B981] font-medium">{triggerSuccess}</div>

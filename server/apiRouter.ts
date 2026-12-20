@@ -27,6 +27,7 @@ import {
   type ReportFilterPayload,
 } from './reportBuilder';
 import {
+  cancelOrResetJob,
   DuplicateActiveJobError,
   getActiveJobForSource,
   getDatabaseHealthStatus,
@@ -36,6 +37,7 @@ import {
   listActiveScrapingJobs,
   listAllScrapingJobs,
   mapMonitorStatus,
+  reconcileStalePgJobs,
   startScrapingJob,
   subscribeJobEvents,
   type ScrapingEventPayload,
@@ -1301,6 +1303,21 @@ apiRouter.post('/scraping/jobs/start', requireScraperAuth, async (req: Request, 
     }
     res.status(500).json({ detail: err instanceof Error ? err.message : 'Erreur scraping.' });
   }
+});
+
+apiRouter.post('/scraping/jobs/reset-stale', requireScraperAuth, async (_req: Request, res: Response) => {
+  const count = await reconcileStalePgJobs();
+  res.json({ success: true, reconciled_count: count });
+});
+
+apiRouter.post('/scraping/jobs/:jobId/cancel', requireScraperAuth, async (req: Request, res: Response) => {
+  const jobId = Number(req.params.jobId);
+  if (!Number.isFinite(jobId) || jobId <= 0) {
+    res.status(400).json({ detail: 'Identifiant de job invalide.' });
+    return;
+  }
+  const result = await cancelOrResetJob(jobId);
+  res.json(result);
 });
 
 apiRouter.post('/scraping/import/amazon', requireScraperAuth, async (req: Request, res: Response) => {

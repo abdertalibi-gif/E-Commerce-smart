@@ -281,6 +281,62 @@ function loadRuntimeJournal(): void {
 
 loadRuntimeJournal();
 
+export async function reconcileStalePgJobs(): Promise<number> {
+  const pool = getPgPool();
+  if (!pool) return 0;
+  try {
+    const res = await pgSafeQuery(
+      pool,
+      `UPDATE scraping_jobs
+       SET status = 'interrupted',
+           finished_at = NOW(),
+           errors = COALESCE(errors, 'Collecte interrompue suite au redémarrage du serveur.')
+       WHERE status = 'running'`
+    );
+    return res.rowCount ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
+if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+  void reconcileStalePgJobs();
+}
+
+export async function cancelOrResetJob(jobId: number): Promise<{ success: boolean; message: string }> {
+  for (const [source, lockedId] of activeSourceLocks.entries()) {
+    if (lockedId === jobId) {
+      activeSourceLocks.delete(source);
+    }
+  }
+  const entry = runtimeJobs.get(jobId);
+  const nowIso = new Date().toISOString();
+  if (entry) {
+    entry.record.status = 'interrupted';
+    entry.record.monitor_status = 'STALLED';
+    entry.record.finished_at = nowIso;
+    entry.record.errors = 'Collecte annulée manuellement ou réinitialisée.';
+    entry.terminal = true;
+  }
+  const pool = getPgPool();
+  if (pool) {
+    try {
+      await pgSafeQuery(
+        pool,
+        `UPDATE scraping_jobs
+         SET status = 'interrupted',
+             finished_at = NOW(),
+             errors = COALESCE(errors, 'Collecte annulée manuellement ou réinitialisée.')
+         WHERE id = $1 AND status = 'running'`,
+        [jobId]
+      );
+    } catch {
+      // Non-fatal
+    }
+  }
+  return { success: true, message: `Job #${jobId} réinitialisé avec succès.` };
+}
+
 export function mapMonitorStatus(rawStatus: string | null | undefined, isExecutable = true): string {
   const s = (rawStatus || '').trim().toLowerCase();
   if (s === 'running') return 'RUNNING';
@@ -1776,15 +1832,35 @@ export async function startScrapingJob(params: {
     try {
       const runningRes = await pgSafeQuery(
         pool,
-        `SELECT id FROM scraping_jobs WHERE source = $1 AND status = 'running' ORDER BY id DESC LIMIT 1`,
+        `SELECT id, started_at, heartbeat_at FROM scraping_jobs WHERE source = $1 AND status = 'running' ORDER BY id DESC LIMIT 1`,
         [source]
       );
       if (runningRes.rows.length > 0) {
-        const dbJobId = Number(runningRes.rows[0].id);
-        throw new DuplicateActiveJobError(
-          `Une collecte est déjà active en base pour '${source}' (job #${dbJobId}).`,
-          dbJobId
-        );
+        const row = runningRes.rows[0];
+        const dbJobId = Number(row.id);
+        const lastActivity = row.heartbeat_at || row.started_at;
+        const ageSec = lastActivity
+          ? Math.max(0, (Date.now() - Date.parse(String(lastActivity))) / 1000)
+          : Infinity;
+        const isLocallyTracked = runtimeJobs.has(dbJobId) && !runtimeJobs.get(dbJobId)?.terminal;
+
+        // If job is not tracked in this active server process AND has had no heartbeat for > 45s:
+        if (!isLocallyTracked && ageSec > 45) {
+          await pgSafeQuery(
+            pool,
+            `UPDATE scraping_jobs
+             SET status = 'interrupted',
+                 finished_at = NOW(),
+                 errors = COALESCE(errors, 'Collecte interrompue suite au redémarrage du serveur ou expiration du délai.')
+             WHERE id = $1 AND status = 'running'`,
+            [dbJobId]
+          );
+        } else {
+          throw new DuplicateActiveJobError(
+            `Une collecte est déjà active en base pour '${source}' (job #${dbJobId}).`,
+            dbJobId
+          );
+        }
       }
     } catch (err) {
       if (err instanceof DuplicateActiveJobError) throw err;

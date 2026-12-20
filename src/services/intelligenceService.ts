@@ -904,6 +904,37 @@ export const intelligenceService = {
     return mapBackendScrapingJob(j);
   },
 
+  async cancelScrapingJob(
+    jobId: number,
+    apiKey = '',
+    baseUrl = DEFAULT_API_CONFIG.baseUrl
+  ): Promise<{ success: boolean; message: string }> {
+    const trimmedKey = apiKey.trim();
+    const headers: Record<string, string> = trimmedKey
+      ? { Authorization: `Bearer ${trimmedKey}` }
+      : {};
+    return apiRequest<{ success: boolean; message: string }>(
+      `/scraping/jobs/${jobId}/cancel`,
+      { method: 'POST', headers },
+      baseUrl
+    );
+  },
+
+  async resetStaleScrapingJobs(
+    apiKey = '',
+    baseUrl = DEFAULT_API_CONFIG.baseUrl
+  ): Promise<{ success: boolean; reconciled_count: number }> {
+    const trimmedKey = apiKey.trim();
+    const headers: Record<string, string> = trimmedKey
+      ? { Authorization: `Bearer ${trimmedKey}` }
+      : {};
+    return apiRequest<{ success: boolean; reconciled_count: number }>(
+      '/scraping/jobs/reset-stale',
+      { method: 'POST', headers },
+      baseUrl
+    );
+  },
+
   async importAmazonSnapshot(
     payload: {
       content: string;
