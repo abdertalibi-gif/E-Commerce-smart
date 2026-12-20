@@ -1,3 +1,5 @@
+import dotenv from 'dotenv';
+dotenv.config({ override: true });
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -7,7 +9,7 @@ import * as cheerio from 'cheerio';
 import { Pool, type PoolClient } from 'pg';
 import { dataStore, normalizeCategory, sanitizePublicUrl, type ScrapingJobRecord } from './dataStore';
 
-export type ScrapingSourceId = 'amazon' | 'jumia' | 'ultrapc' | 'authorized_catalog';
+export type ScrapingSourceId = 'amazon' | 'jumia';
 
 export type ScrapingEventType =
   | 'job_created'
@@ -114,19 +116,13 @@ export class InvalidSourceError extends Error {
 const VALID_SOURCES = new Set<ScrapingSourceId>([
   'amazon',
   'jumia',
-  'ultrapc',
-  'authorized_catalog',
 ]);
 
 const DEFAULT_URLS: Record<Exclude<ScrapingSourceId, 'amazon'>, string> = {
-  authorized_catalog: 'https://books.toscrape.com/catalogue/page-1.html',
-  ultrapc: 'https://www.ultrapc.ma/12-pc-pro',
   jumia: 'https://www.jumia.ma/electronique/',
 };
 
 const ALLOWED_DOMAINS: Record<Exclude<ScrapingSourceId, 'amazon'>, readonly string[]> = {
-  authorized_catalog: ['books.toscrape.com'],
-  ultrapc: ['ultrapc.ma', 'www.ultrapc.ma'],
   jumia: ['jumia.ma', 'www.jumia.ma'],
 };
 
@@ -188,6 +184,27 @@ export function resetRuntimeScrapingForTests(): void {
   pgPoolUrl = null;
 }
 
+export function toIsoUtcTimestamp(value: unknown, fallback?: string): string {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime())
+      ? (fallback ?? new Date().toISOString())
+      : value.toISOString();
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return fallback ?? new Date().toISOString();
+    const parsedMs = Date.parse(trimmed);
+    return Number.isNaN(parsedMs)
+      ? (fallback ?? new Date().toISOString())
+      : new Date(parsedMs).toISOString();
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    const d = new Date(value);
+    return Number.isNaN(d.getTime()) ? (fallback ?? new Date().toISOString()) : d.toISOString();
+  }
+  return fallback ?? new Date().toISOString();
+}
+
 function getPgPool(): Pool | null {
   const rawDbUrl = (process.env.DATABASE_URL || '').trim();
   if (!rawDbUrl || rawDbUrl.startsWith('sqlite')) return null;
@@ -204,7 +221,7 @@ function getPgPool(): Pool | null {
     max: 4,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 15_000,
-    ssl: dbUrl.includes('neon.tech') ? { rejectUnauthorized: false } : undefined,
+    ssl: { rejectUnauthorized: false },
   });
   pgPoolUrl = dbUrl;
   return pgPool;
@@ -1091,7 +1108,8 @@ async function persistCandidateToPg(
     const previousPrice = hadPrevious ? Number(lastPriceRes.rows[0].price) : null;
     const isChanged =
       !hadPrevious || Number((previousPrice ?? 0).toFixed(2)) !== Number(item.price.toFixed(2));
-    let observedAt = item.collected_at;
+    const collectedAtIso = toIsoUtcTimestamp(item.collected_at);
+    let observedAt = collectedAtIso;
 
     if (isChanged) {
       await client.query(
@@ -1105,11 +1123,11 @@ async function persistCandidateToPg(
           item.availability,
           source,
           item.source_url,
-          item.collected_at,
+          collectedAtIso,
         ]
       );
     } else {
-      observedAt = String(lastPriceRes.rows[0].collected_at);
+      observedAt = toIsoUtcTimestamp(lastPriceRes.rows[0].collected_at, collectedAtIso);
     }
 
     let comparisonResult: string | null = null;
@@ -1132,7 +1150,7 @@ async function persistCandidateToPg(
           sellerId,
           source,
           item.source_url,
-          item.collected_at,
+          collectedAtIso,
           observedAt,
           item.price,
           previousPrice,
@@ -1439,11 +1457,7 @@ async function executeJob(
         }
 
         const parsed: { items: ScrapedCandidate[]; rejectedCount: number; nextUrl: string | null } =
-          source === 'authorized_catalog'
-            ? parseAuthorizedBooksHtml(html, currentUrl)
-            : source === 'ultrapc'
-              ? parseUltraPcHtml(html, currentUrl)
-              : parseJumiaHtml(html, currentUrl);
+          parseJumiaHtml(html, currentUrl);
 
         counters.pages_visited += 1;
         counters.rejected_count += parsed.rejectedCount;
@@ -1664,6 +1678,21 @@ async function executeJob(
       });
     }
 
+    if (finalStatus === 'completed' || finalStatus === 'partial_success') {
+      try {
+        exportScrapedResultsToJson({
+          jobId,
+          source,
+          status: finalStatus,
+          products: collected,
+          errors,
+          scrapedAt: finishedIso,
+        });
+      } catch (err) {
+        console.warn(`[ScrapingService] Failed to export JSON for job ${jobId}:`, err);
+      }
+    }
+
     const finalProgress =
       totalItems > 0
         ? makeProgress(totalItems, totalItems, true)
@@ -1828,23 +1857,10 @@ export async function startScrapingJob(params: {
 }
 
 function rowToLiveJob(row: Record<string, unknown>): LiveJobRecord {
-  const startedAt =
-    row.started_at instanceof Date ? row.started_at.toISOString() : String(row.started_at);
-  const finishedAt = row.finished_at
-    ? row.finished_at instanceof Date
-      ? row.finished_at.toISOString()
-      : String(row.finished_at)
-    : null;
-  const heartbeatAt = row.heartbeat_at
-    ? row.heartbeat_at instanceof Date
-      ? row.heartbeat_at.toISOString()
-      : String(row.heartbeat_at)
-    : null;
-  const lastCheckedAt = row.last_checked_at
-    ? row.last_checked_at instanceof Date
-      ? row.last_checked_at.toISOString()
-      : String(row.last_checked_at)
-    : finishedAt;
+  const startedAt = toIsoUtcTimestamp(row.started_at);
+  const finishedAt = row.finished_at ? toIsoUtcTimestamp(row.finished_at) : null;
+  const heartbeatAt = row.heartbeat_at ? toIsoUtcTimestamp(row.heartbeat_at) : null;
+  const lastCheckedAt = row.last_checked_at ? toIsoUtcTimestamp(row.last_checked_at) : finishedAt;
   const endMs = finishedAt ? Date.parse(finishedAt) : Date.now();
   const elapsed = Number(Math.max(0, (endMs - Date.parse(startedAt)) / 1000).toFixed(1));
   const status = String(row.status || 'completed');
@@ -2083,8 +2099,8 @@ export async function getDatabaseHealthStatus(): Promise<{
         server_version: String(row.ver || 'PostgreSQL'),
         provider: isNeon ? 'neon' : 'postgresql',
       };
-    } catch {
-      // Fallback silently to dataset engine when database credentials or connection are unavailable
+    } catch (err) {
+      console.error('[database] Pool health check query error:', err);
     }
   }
   return {
@@ -2095,3 +2111,71 @@ export async function getDatabaseHealthStatus(): Promise<{
     provider: 'runtime-memory',
   };
 }
+
+export function exportScrapedResultsToJson(params: {
+  jobId: number | string;
+  source: string;
+  status: string;
+  products: any[];
+  errors?: string[];
+  scrapedAt?: string;
+  outputDir?: string;
+}): string {
+  const dir = params.outputDir || path.resolve(process.cwd(), 'data', 'scraped');
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+
+  const scrapedDate = params.scrapedAt ? new Date(params.scrapedAt) : new Date();
+  const dateStr = scrapedDate.toISOString().slice(0, 10);
+  const rawJob = String(params.jobId).trim();
+  const jobToken = /^\d+$/.test(rawJob) ? `job${rawJob}` : rawJob;
+  const siteStr = String(params.source).trim().toLowerCase().replace(/\s+/g, '_');
+  const baseFilename = `${siteStr}_${dateStr}_${jobToken}.json`;
+
+  let filePath = path.join(dir, baseFilename);
+  if (fs.existsSync(filePath)) {
+    let counter = 1;
+    const stem = `${siteStr}_${dateStr}_${jobToken}`;
+    while (fs.existsSync(filePath)) {
+      filePath = path.join(dir, `${stem}_${counter}.json`);
+      counter++;
+    }
+  }
+
+  const serializedProducts = (params.products || []).map((p) => {
+    let priceVal: number | null = null;
+    if (typeof p.price === 'number') {
+      priceVal = p.price;
+    } else if (p.price != null && !Number.isNaN(Number(p.price))) {
+      priceVal = Number(p.price);
+    }
+
+    const extractedStr = toIsoUtcTimestamp(p.collected_at ?? p.extracted_at);
+
+    return {
+      name: String(p.name || '').trim(),
+      price: priceVal,
+      currency: String(p.currency || 'MAD').trim(),
+      url: String(p.source_url || p.url || p.website_url || '').trim(),
+      image: p.image_url || p.image || null,
+      availability: String(p.availability || 'unverified').trim(),
+      extracted_at: extractedStr,
+    };
+  });
+
+  const payload = {
+    site: siteStr,
+    source: siteStr,
+    scraped_at: toIsoUtcTimestamp(params.scrapedAt),
+    date: dateStr,
+    status: params.status,
+    products_count: serializedProducts.length,
+    products: serializedProducts,
+    errors: params.errors || [],
+  };
+
+  fs.writeFileSync(filePath, JSON.stringify(payload, null, 2), 'utf-8');
+  return filePath;
+}
+

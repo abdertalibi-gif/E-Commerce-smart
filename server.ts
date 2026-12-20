@@ -1,4 +1,5 @@
 import dotenv from 'dotenv';
+dotenv.config({ override: true });
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
@@ -6,7 +7,6 @@ import { apiRouter } from './server/apiRouter';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-dotenv.config();
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';

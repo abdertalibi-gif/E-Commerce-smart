@@ -18,6 +18,7 @@ import { getUiCopy } from '../lib/i18n';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { useLiveRevision } from '../services/liveSync';
 import { intelligenceService } from '../services/intelligenceService';
+import { getInMemoryScraperApiKey, setInMemoryScraperApiKey } from '../services/sessionAuth';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Input, Select } from '../components/ui/input';
@@ -70,8 +71,8 @@ export function AiInsightsPage({
   apiBaseUrl: string;
 }) {
   const copy = getUiCopy(lang);
-  // Token conservé strictement en mémoire React (jamais en localStorage)
-  const [apiKey, setApiKey] = useState('');
+  // Token conservé strictement en mémoire JS (jamais en localStorage/sessionStorage)
+  const [apiKey, setApiKey] = useState(() => getInMemoryScraperApiKey());
   const [training, setTraining] = useState(false);
   const [trainFeedback, setTrainFeedback] = useState<string | null>(null);
   const [trainError, setTrainError] = useState<string | null>(null);
@@ -83,7 +84,7 @@ export function AiInsightsPage({
   const [forecastError, setForecastError] = useState<string | null>(null);
 
   const liveQuery = useAsyncData(async () => {
-    const [status, overview, quality, clustering, anomalies, recommendations, products] =
+    const [status, overview, quality, clustering, anomalies, recommendations, products, health] =
       await Promise.all([
         intelligenceService.getMlStatus(apiBaseUrl),
         intelligenceService.getMlOverview(apiBaseUrl),
@@ -92,6 +93,7 @@ export function AiInsightsPage({
         intelligenceService.getMlAnomalies(apiBaseUrl),
         intelligenceService.getMlRecommendations(apiBaseUrl),
         intelligenceService.getProducts(apiBaseUrl),
+        intelligenceService.checkBackendHealth(apiBaseUrl).catch(() => null),
       ]);
     return {
       status,
@@ -101,6 +103,7 @@ export function AiInsightsPage({
       anomalies,
       recommendations,
       products,
+      authRequired: health?.auth_required ?? false,
     };
   }, [apiBaseUrl]);
 
@@ -142,7 +145,8 @@ export function AiInsightsPage({
   const handleTrainAll = async () => {
     setTrainError(null);
     setTrainFeedback(null);
-    if (!apiKey.trim()) {
+    const authRequired = liveQuery.data?.authRequired ?? false;
+    if (authRequired && !apiKey.trim()) {
       setTrainError(
         lang === 'fr'
           ? 'Veuillez saisir la clé SCRAPER_API_KEY pour déclencher POST /api/v1/ml/train.'
@@ -181,7 +185,7 @@ export function AiInsightsPage({
     );
   }
 
-  const { status, overview, quality, clustering, anomalies, recommendations, products } =
+  const { status, overview, quality, clustering, anomalies, recommendations, products, authRequired } =
     liveQuery.data;
 
   const modelCards = [
@@ -211,8 +215,8 @@ export function AiInsightsPage({
               </CardTitle>
               <CardDescription className="mt-1">
                 {lang === 'fr'
-                  ? 'Entraînement authentifié exclusivement sur les données réelles vérifiées en base SQL (/api/v1/ml/train). Aucune donnée synthétique.'
-                  : 'Authenticated model training exclusively on verified real SQL records (/api/v1/ml/train). Zero synthetic data.'}
+                  ? 'Entraînement exclusivement sur les données réelles vérifiées en base SQL (/api/v1/ml/train). Aucune donnée synthétique.'
+                  : 'Model training exclusively on verified real SQL records (/api/v1/ml/train). Zero synthetic data.'}
               </CardDescription>
             </div>
             <span className="text-xs font-mono text-[var(--text-muted)]">
@@ -227,13 +231,19 @@ export function AiInsightsPage({
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="flex flex-wrap items-center gap-3">
-            <Input
-              type="password"
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              placeholder="SCRAPER_API_KEY (Bearer token)"
-              className="max-w-sm"
-            />
+            {authRequired && (
+              <Input
+                type="password"
+                value={apiKey}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setApiKey(val);
+                  setInMemoryScraperApiKey(val);
+                }}
+                placeholder="SCRAPER_API_KEY (Bearer token)"
+                className="max-w-sm"
+              />
+            )}
             <Button variant="primary" size="md" disabled={training} onClick={handleTrainAll}>
               <Play className="h-4 w-4" />
               {training

@@ -51,17 +51,19 @@ function parseSseFrames(raw: string): Array<{ id: number; event: string; data: R
   return frames;
 }
 
-const SAMPLE_BOOKS_HTML = `
+const SAMPLE_JUMIA_HTML = `
 <html><body>
-  <article class="product_pod">
-    <h3><a href="catalogue/alpha_101/index.html" title="Alpha Intelligence Book">Alpha Intelligence Book</a></h3>
-    <p class="price_color">£29.50</p>
-    <p class="instock availability">In stock</p>
+  <article class="prd" data-id="JUM101">
+    <a class="core" href="/alpha-smart-watch-101.html" data-gtm-id="JUM101" data-gtm-brand="Alpha" data-gtm-category="Électronique">
+      <h3 class="name">Alpha Smart Watch</h3>
+      <div class="prc">29.50 Dhs</div>
+    </a>
   </article>
-  <article class="product_pod">
-    <h3><a href="catalogue/beta_102/index.html" title="Beta Invalid Price Book">Beta Invalid Price Book</a></h3>
-    <p class="price_color">Free</p>
-    <p class="instock availability">In stock</p>
+  <article class="prd" data-id="JUM102">
+    <a class="core" href="/beta-invalid-price-102.html" data-gtm-id="JUM102">
+      <h3 class="name">Beta Invalid Price Item</h3>
+      <div class="prc">Free</div>
+    </a>
   </article>
 </body></html>
 `;
@@ -100,7 +102,7 @@ describe('Node/Express Real-Time Scraping Monitor & SSE', () => {
     const missingConfigRes = await fetch(`${baseUrl}/scraping/jobs/start`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ source: 'authorized_catalog', max_pages: 1 }),
+      body: JSON.stringify({ source: 'jumia', max_pages: 1 }),
     });
     expect(missingConfigRes.status).toBe(503);
     expect(await missingConfigRes.json()).toMatchObject({
@@ -114,7 +116,7 @@ describe('Node/Express Real-Time Scraping Monitor & SSE', () => {
         'Content-Type': 'application/json',
         Authorization: 'Bearer invalid-test-key',
       },
-      body: JSON.stringify({ source: 'authorized_catalog', max_pages: 1 }),
+      body: JSON.stringify({ source: 'jumia', max_pages: 1 }),
     });
     expect(invalidKeyRes.status).toBe(401);
   });
@@ -126,7 +128,7 @@ describe('Node/Express Real-Time Scraping Monitor & SSE', () => {
         if (url.endsWith('/robots.txt')) {
           return makeResponse(200, 'User-agent: *\nAllow: /\n');
         }
-        return makeResponse(200, SAMPLE_BOOKS_HTML);
+        return makeResponse(200, SAMPLE_JUMIA_HTML);
       },
     });
 
@@ -136,7 +138,7 @@ describe('Node/Express Real-Time Scraping Monitor & SSE', () => {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${TEST_API_KEY}`,
       },
-      body: JSON.stringify({ source: 'authorized_catalog', max_pages: 1 }),
+      body: JSON.stringify({ source: 'jumia', max_pages: 1 }),
     });
     expect(startRes.status).toBe(202);
     const started = (await startRes.json()) as { id: number; status: string };
@@ -206,7 +208,7 @@ describe('Node/Express Real-Time Scraping Monitor & SSE', () => {
       poolFactory: () => fakePool,
       fetcher: async (url: string) => {
         if (url.endsWith('/robots.txt')) return makeResponse(200, 'User-agent: *\nAllow: /\n');
-        return makeResponse(200, SAMPLE_BOOKS_HTML);
+        return makeResponse(200, SAMPLE_JUMIA_HTML);
       },
     });
 
@@ -216,7 +218,7 @@ describe('Node/Express Real-Time Scraping Monitor & SSE', () => {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${TEST_API_KEY}`,
       },
-      body: JSON.stringify({ source: 'authorized_catalog', max_pages: 1, async_mode: false }),
+      body: JSON.stringify({ source: 'jumia', max_pages: 1, async_mode: false }),
     });
 
     expect(res.status).toBe(201);
@@ -253,7 +255,7 @@ describe('Node/Express Real-Time Scraping Monitor & SSE', () => {
       fetcher: async (url: string) => {
         if (url.endsWith('/robots.txt')) return makeResponse(200, 'User-agent: *\nAllow: /\n');
         await pageGate;
-        return makeResponse(200, SAMPLE_BOOKS_HTML);
+        return makeResponse(200, SAMPLE_JUMIA_HTML);
       },
     });
 
@@ -263,7 +265,7 @@ describe('Node/Express Real-Time Scraping Monitor & SSE', () => {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${TEST_API_KEY}`,
       },
-      body: JSON.stringify({ source: 'authorized_catalog', max_pages: 1 }),
+      body: JSON.stringify({ source: 'jumia', max_pages: 1 }),
     });
     expect(firstRes.status).toBe(202);
     const firstJob = (await firstRes.json()) as { id: number };
@@ -275,7 +277,7 @@ describe('Node/Express Real-Time Scraping Monitor & SSE', () => {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${TEST_API_KEY}`,
       },
-      body: JSON.stringify({ source: 'authorized_catalog', max_pages: 1 }),
+      body: JSON.stringify({ source: 'jumia', max_pages: 1 }),
     });
     expect(dupRes.status).toBe(409);
     const dupBody = (await dupRes.json()) as { active_job_id: number };
@@ -327,7 +329,7 @@ describe('Node/Express Real-Time Scraping Monitor & SSE', () => {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${TEST_API_KEY}`,
       },
-      body: JSON.stringify({ source: 'ultrapc', max_pages: 1 }),
+      body: JSON.stringify({ source: 'jumia', max_pages: 1 }),
     });
     expect(res.status).toBe(201);
     const job = (await res.json()) as { id: number; status: string; monitor_status: string };
@@ -338,5 +340,108 @@ describe('Node/Express Real-Time Scraping Monitor & SSE', () => {
     const detail = (await detailRes.json()) as { events: Array<{ event: string }> };
     expect(detail.events.some((e) => e.event === 'error')).toBe(true);
     expect(detail.events[detail.events.length - 1].event).toBe('job_completed');
+  });
+
+  it('rejects missing/invalid API keys with 401 and unconfigured server keys with 503', async () => {
+    const unauthorizedRes = await fetch(`${baseUrl}/scraping/jobs/start`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer wrong-key',
+      },
+      body: JSON.stringify({ source: 'jumia', max_pages: 1 }),
+    });
+    expect(unauthorizedRes.status).toBe(401);
+
+    delete process.env.SCRAPER_API_KEY;
+    const unconfiguredRes = await fetch(`${baseUrl}/scraping/jobs/start`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${TEST_API_KEY}`,
+      },
+      body: JSON.stringify({ source: 'jumia', max_pages: 1 }),
+    });
+    expect(unconfiguredRes.status).toBe(503);
+  });
+
+  it('serializes PostgreSQL Date objects returned by pg into ISO-8601 UTC instead of Date.prototype.toString()', async () => {
+    const verificationInsertParams: unknown[][] = [];
+    process.env.DATABASE_URL = 'postgresql://fake-neon-host/neondb';
+
+    const pgDateObj = new Date('2026-12-13T17:02:25.117Z');
+    const fakeClient = {
+      query: async (sql: string, params: unknown[] = []) => {
+        if (sql.includes('INSERT INTO scraping_jobs')) return { rows: [{ id: 8802 }] };
+        if (sql.includes('SELECT id FROM products')) return { rows: [{ id: 501 }] };
+        if (sql.includes('SELECT id FROM sellers')) return { rows: [{ id: 601 }] };
+        if (sql.includes('FROM prices')) {
+          // Same price (29.50) + real JS Date object as returned by node-postgres for timestamptz
+          return { rows: [{ price: 29.5, collected_at: pgDateObj }] };
+        }
+        if (sql.includes('information_schema.tables')) {
+          return { rows: [{ '?column?': 1 }] };
+        }
+        if (sql.includes('INSERT INTO verification_observations')) {
+          verificationInsertParams.push(params);
+        }
+        return { rows: [] };
+      },
+      release: () => {},
+    };
+
+    const fakePool = {
+      query: async (sql: string) => {
+        if (sql.includes('INSERT INTO scraping_jobs')) return { rows: [{ id: 8802 }] };
+        if (sql.includes('SELECT id FROM scraping_jobs WHERE source')) return { rows: [] };
+        return { rows: [] };
+      },
+      connect: async () => fakeClient,
+      end: async () => {},
+    } as unknown as Pool;
+
+    setScraperTestHooks({
+      minDelayMs: 0,
+      poolFactory: () => fakePool,
+      fetcher: async (url: string) => {
+        if (url.endsWith('/robots.txt')) return makeResponse(200, 'User-agent: *\nAllow: /\n');
+        return makeResponse(200, SAMPLE_JUMIA_HTML);
+      },
+    });
+
+    const res = await fetch(`${baseUrl}/scraping/jobs`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${TEST_API_KEY}`,
+      },
+      body: JSON.stringify({ source: 'jumia', max_pages: 1, async_mode: false }),
+    });
+
+    expect(res.status).toBe(201);
+    const job = (await res.json()) as { status: string; verification_writes: number; prices_unchanged: number };
+    expect(job.status).toBe('completed');
+    expect(job.prices_unchanged).toBe(1);
+    expect(job.verification_writes).toBe(1);
+    expect(verificationInsertParams.length).toBe(1);
+    // $6 (index 5) is observed_at: must be strict ISO UTC, never "Sun Dec 13 2026..."
+    expect(verificationInsertParams[0][5]).toBe('2026-12-13T17:02:25.117Z');
+  });
+
+  it('exposes only jumia and amazon in /scraping/sources and rejects removed stores', async () => {
+    const sourcesRes = await fetch(`${baseUrl}/scraping/sources`);
+    expect(sourcesRes.status).toBe(200);
+    const sources = (await sourcesRes.json()) as Array<{ id: string }>;
+    expect(sources.map((s) => s.id).sort()).toEqual(['amazon', 'jumia']);
+
+    const badSourceRes = await fetch(`${baseUrl}/scraping/jobs`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${TEST_API_KEY}`,
+      },
+      body: JSON.stringify({ source: 'ultrapc', max_pages: 1 }),
+    });
+    expect(badSourceRes.status).toBe(400);
   });
 });

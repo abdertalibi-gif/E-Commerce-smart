@@ -278,6 +278,7 @@ export interface BackendHealthOut {
   environment: string;
   database: BackendDatabaseHealth;
   scheduler_running: boolean;
+  auth_required?: boolean;
   timestamp: string;
 }
 
@@ -852,18 +853,20 @@ export const intelligenceService = {
   },
 
   async triggerLiveScrapingJob(
-    source: 'amazon' | 'jumia' | 'ultrapc' | 'authorized_catalog',
+    source: 'amazon' | 'jumia',
     apiKey: string,
     maxPages = 1,
     baseUrl = DEFAULT_API_CONFIG.baseUrl
   ): Promise<ScrapingJobRecord> {
+    const trimmedKey = apiKey.trim();
+    const headers: Record<string, string> = trimmedKey
+      ? { Authorization: `Bearer ${trimmedKey}` }
+      : {};
     const j = await apiRequest<BackendScrapingJobOut>(
       '/scraping/jobs',
       {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-        },
+        headers,
         body: JSON.stringify({ source, max_pages: maxPages }),
       },
       baseUrl,
@@ -874,18 +877,20 @@ export const intelligenceService = {
   },
 
   async startLiveScrapingJob(
-    source: 'amazon' | 'jumia' | 'ultrapc' | 'authorized_catalog',
+    source: 'amazon' | 'jumia',
     apiKey: string,
     maxPages = 1,
     baseUrl = DEFAULT_API_CONFIG.baseUrl
   ): Promise<ScrapingJobRecord> {
+    const trimmedKey = apiKey.trim();
+    const headers: Record<string, string> = trimmedKey
+      ? { Authorization: `Bearer ${trimmedKey}` }
+      : {};
     const j = await apiRequest<BackendScrapingJobOut>(
       '/scraping/jobs/start',
       {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-        },
+        headers,
         body: JSON.stringify({ source, max_pages: maxPages }),
       },
       baseUrl,
@@ -1004,13 +1009,15 @@ export const intelligenceService = {
     apiKey: string,
     baseUrl = DEFAULT_API_CONFIG.baseUrl
   ): Promise<import('../types').MlTrainResponse> {
+    const trimmedKey = apiKey.trim();
+    const headers: Record<string, string> = trimmedKey
+      ? { Authorization: `Bearer ${trimmedKey}` }
+      : {};
     return apiRequest<import('../types').MlTrainResponse>(
       '/ml/train',
       {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-        },
+        headers,
       },
       baseUrl,
       30000

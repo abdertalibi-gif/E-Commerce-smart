@@ -110,7 +110,7 @@ describe('Frontend Real-Time Scraping Monitor', () => {
   it('streams live events into counters, indeterminate/measurable progress, and event log', async () => {
     const runningJob: ScrapingJobRecord = {
       id: 401,
-      source: 'ultrapc',
+      source: 'jumia',
       status: 'running',
       monitorStatus: 'RUNNING',
       startedAt: '2026-12-14T10:00:00.000Z',
@@ -154,7 +154,7 @@ describe('Frontend Real-Time Scraping Monitor', () => {
           seq: 1,
           event: 'job_created',
           jobId: 401,
-          source: 'ultrapc',
+          source: 'jumia',
           status: 'running',
           monitorStatus: 'RUNNING',
           timestamp: '2026-12-14T10:00:00.000Z',
@@ -175,7 +175,7 @@ describe('Frontend Real-Time Scraping Monitor', () => {
           seq: 2,
           event: 'page_visited',
           jobId: 401,
-          source: 'ultrapc',
+          source: 'jumia',
           status: 'running',
           monitorStatus: 'RUNNING',
           timestamp: '2026-12-14T10:00:01.000Z',
@@ -196,7 +196,7 @@ describe('Frontend Real-Time Scraping Monitor', () => {
           seq: 3,
           event: 'price_changed',
           jobId: 401,
-          source: 'ultrapc',
+          source: 'jumia',
           status: 'running',
           monitorStatus: 'RUNNING',
           timestamp: '2026-12-14T10:00:03.000Z',
@@ -217,7 +217,7 @@ describe('Frontend Real-Time Scraping Monitor', () => {
           seq: 4,
           event: 'job_completed',
           jobId: 401,
-          source: 'ultrapc',
+          source: 'jumia',
           status: 'completed',
           monitorStatus: 'SUCCESS',
           timestamp: '2026-12-14T10:00:05.000Z',
@@ -261,7 +261,7 @@ describe('Frontend Real-Time Scraping Monitor', () => {
         seq: 2,
         event: 'page_visited',
         job_id: 401,
-        source: 'ultrapc',
+        source: 'jumia',
         status: 'running',
         monitor_status: 'RUNNING',
         timestamp: '2026-12-14T10:00:01.000Z',
@@ -288,7 +288,7 @@ describe('Frontend Real-Time Scraping Monitor', () => {
         seq: 4,
         event: 'job_completed',
         job_id: 401,
-        source: 'ultrapc',
+        source: 'jumia',
         status: 'completed',
         monitor_status: 'SUCCESS',
         timestamp: '2026-12-14T10:00:05.000Z',
@@ -318,7 +318,7 @@ describe('Frontend Real-Time Scraping Monitor', () => {
   it('recovers active job on mount and reconnects safely with after_seq after SSE drop', async () => {
     const activeJob: ScrapingJobRecord = {
       id: 505,
-      source: 'authorized_catalog',
+      source: 'jumia',
       status: 'running',
       monitorStatus: 'RUNNING',
       startedAt: '2026-12-14T10:00:00.000Z',
@@ -344,7 +344,7 @@ describe('Frontend Real-Time Scraping Monitor', () => {
           seq: 5,
           event: 'page_visited',
           jobId: 505,
-          source: 'authorized_catalog',
+          source: 'jumia',
           status: 'running',
           monitorStatus: 'RUNNING',
           timestamp: '2026-12-14T10:00:02.000Z',
@@ -373,7 +373,7 @@ describe('Frontend Real-Time Scraping Monitor', () => {
           seq: 6,
           event: 'page_visited',
           jobId: 505,
-          source: 'authorized_catalog',
+          source: 'jumia',
           status: 'running',
           monitorStatus: 'RUNNING',
           timestamp: '2026-12-14T10:00:04.000Z',
@@ -419,17 +419,17 @@ describe('Frontend Real-Time Scraping Monitor', () => {
     vi.spyOn(intelligenceService, 'getActiveScrapingJobs').mockResolvedValue([]);
     vi.spyOn(intelligenceService, 'getLiveScrapingSources').mockResolvedValue([
       {
-        id: 'authorized_catalog',
-        name: 'Books to Scrape',
-        platform: 'BooksToScrape',
-        baseUrl: 'https://books.toscrape.com',
+        id: 'jumia',
+        name: 'Jumia Maroc',
+        platform: 'Jumia',
+        baseUrl: 'https://www.jumia.ma',
         automationPolicy: 'Public',
-        scraperMode: 'AuthorizedSourceScraper',
+        scraperMode: 'JumiaScraper',
         isExecutable: true,
         enabled: true,
         connectionStatus: 'ready',
         monitorStatus: 'ACTIVE',
-        intervalSeconds: 900,
+        intervalSeconds: 300,
         lastCollectedAt: null,
         productsScraped: 10,
         lastJobStatus: null,
@@ -467,7 +467,7 @@ describe('Frontend Real-Time Scraping Monitor', () => {
 
     render(<DataSourcesPage lang="en" apiBaseUrl="/api/v1" />);
 
-    await waitFor(() => expect(screen.getByText('Books to Scrape')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('Jumia Maroc')).toBeInTheDocument());
 
     // Source already has activeJobId=900 -> its Run button must show Running… and be disabled,
     // and Amazon must show BLOCKED and be disabled.

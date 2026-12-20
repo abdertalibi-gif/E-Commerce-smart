@@ -154,8 +154,8 @@ export function ScrapingMonitorPanel({
         <CardContent>
           <p className="text-xs text-[var(--text-secondary)]">
             {lang === 'fr'
-              ? 'Cliquez sur « Run Scraping » sur une source autorisée (Jumia, UltraPC ou Books to Scrape) pour suivre en direct les pages visitées, les prix détectés, les écritures base de données et les journaux SSE.'
-              : 'Click "Run Scraping" on an authorized source (Jumia, UltraPC, or Books to Scrape) to observe live page visits, detected prices, database writes, and SSE event logs.'}
+              ? 'Cliquez sur « Run Scraping » sur Jumia pour suivre en direct les pages visitées, les prix détectés, les écritures base de données et les journaux SSE.'
+              : 'Click "Run Scraping" on Jumia to observe live page visits, detected prices, database writes, and SSE event logs.'}
           </p>
         </CardContent>
       </Card>

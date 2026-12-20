@@ -1,0 +1,29 @@
+{
+  "site": "authorized_catalog",
+  "source": "authorized_catalog",
+  "scraped_at": "2026-12-20T15:59:29.301872+00:00",
+  "date": "2026-12-20",
+  "status": "completed",
+  "products_count": 2,
+  "products": [
+    {
+      "name": "Test Book Changed",
+      "price": 135.0,
+      "currency": "GBP",
+      "url": "https://books.toscrape.com/catalogue/book_1/index.html",
+      "image": null,
+      "availability": "in_stock",
+      "extracted_at": "2026-12-20T15:59:29.264546+00:00"
+    },
+    {
+      "name": "Test Book New",
+      "price": 42.5,
+      "currency": "GBP",
+      "url": "https://books.toscrape.com/catalogue/book_2/index.html",
+      "image": null,
+      "availability": "in_stock",
+      "extracted_at": "2026-12-20T15:59:29.264551+00:00"
+    }
+  ],
+  "errors": []
+}

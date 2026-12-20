@@ -15,7 +15,7 @@ import { LiveStatusBanner } from '../components/common/LiveStatusBanner';
 import { ScrapingMonitorPanel } from '../components/scraping/ScrapingMonitorPanel';
 import { ErrorStateView, LoadingSkeletonGrid } from '../components/common/StateViews';
 
-type ScrapingSourceId = 'amazon' | 'jumia' | 'ultrapc' | 'authorized_catalog';
+type ScrapingSourceId = 'amazon' | 'jumia';
 
 interface ProxyStatusInfo {
   proxy_configured: boolean;
@@ -96,6 +96,7 @@ export function DataSourcesPage({
           provider: 'runtime-memory',
         },
         scheduler_running: false,
+        auth_required: false,
         timestamp: new Date().toISOString(),
       })),
       intelligenceService.getDashboardRefreshStatus(apiBaseUrl).catch(() => null),
@@ -130,7 +131,8 @@ export function DataSourcesPage({
     if (startInFlightRef.current) return;
     setTriggerError(null);
     setTriggerSuccess(null);
-    if (!scraperKey.trim()) {
+    const authRequired = Boolean(liveQuery.data?.health.auth_required);
+    if (authRequired && !scraperKey.trim()) {
       setTriggerError(
         lang === 'fr'
           ? 'Veuillez saisir la clé SCRAPER_API_KEY côté serveur pour exécuter une collecte.'
@@ -186,6 +188,7 @@ export function DataSourcesPage({
   }
 
   const { sources, jobs, health, refreshStatus } = liveQuery.data;
+  const authRequired = Boolean(health.auth_required);
   const latestJobTime = refreshStatus?.lastCollectionAt ?? jobs[0]?.finishedAt ?? jobs[0]?.startedAt ?? null;
   const databaseSourceLabel = getDatabaseSourceLabel(health.database);
 
@@ -282,18 +285,22 @@ export function DataSourcesPage({
         );
       })()}
 
-      {/* Authenticated Scraper Trigger Control */}
+      {/* Scraper Trigger Control */}
       <Card>
         <CardHeader>
           <CardTitle>
             {lang === 'fr'
-              ? 'Déclenchement Authentifié des Collectes (POST /api/v1/scraping/jobs/start)'
-              : 'Authenticated Collection Trigger (POST /api/v1/scraping/jobs/start)'}
+              ? 'Déclenchement des Collectes (POST /api/v1/scraping/jobs/start)'
+              : 'Collection Trigger (POST /api/v1/scraping/jobs/start)'}
           </CardTitle>
           <CardDescription>
-            {lang === 'fr'
-              ? 'Les endpoints de scraping sont protégés côté serveur par Bearer SCRAPER_API_KEY (conservée uniquement en mémoire).'
-              : 'Scraping trigger endpoints are protected server-side via Bearer SCRAPER_API_KEY (kept in memory only).'}
+            {authRequired
+              ? lang === 'fr'
+                ? 'Les endpoints de scraping sont protégés côté serveur par Bearer SCRAPER_API_KEY (conservée uniquement en mémoire).'
+                : 'Scraping trigger endpoints are protected server-side via Bearer SCRAPER_API_KEY (kept in memory only).'
+              : lang === 'fr'
+                ? 'Mode développement local : aucune clé SCRAPER_API_KEY externe ni payante requise (collecte directe via Requests + BeautifulSoup4 / robots.txt).'
+                : 'Local development mode: no external or paid SCRAPER_API_KEY required (direct compliant collection).'}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -305,17 +312,17 @@ export function DataSourcesPage({
               className="h-9 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 text-xs font-medium text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[#6366F1]/50"
             >
               <option value="jumia">Jumia Maroc (jumia)</option>
-              <option value="ultrapc">Ultra PC Maroc (ultrapc)</option>
-              <option value="authorized_catalog">Authorized Catalog (authorized_catalog)</option>
               <option value="amazon">Amazon (BLOCKED — PA-API 5.0 required)</option>
             </select>
-            <Input
-              type="password"
-              value={scraperKey}
-              onChange={(e) => setScraperKey(e.target.value)}
-              placeholder="SCRAPER_API_KEY (Bearer token)"
-              className="max-w-sm"
-            />
+            {authRequired && (
+              <Input
+                type="password"
+                value={scraperKey}
+                onChange={(e) => setScraperKey(e.target.value)}
+                placeholder="SCRAPER_API_KEY (Bearer token)"
+                className="max-w-sm"
+              />
+            )}
             <Button
               variant="primary"
               size="md"

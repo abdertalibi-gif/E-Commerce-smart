@@ -1,0 +1,10 @@
+{
+  "source": "amazon",
+  "scraped_at": "2026-12-20T15:59:53.063881+00:00",
+  "status": "blocked_policy",
+  "count": 0,
+  "products": [],
+  "errors": [
+    "Collecte Amazon suspendue par conformité (ToS & robots.txt) : l'automatisation HTML directe sans identifiants API officiels (PA-API) n'est pas autorisée. Utilisez la source autorisée ou configurez PA-API."
+  ]
+}

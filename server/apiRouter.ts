@@ -44,7 +44,19 @@ export const apiRouter = express.Router();
 
 apiRouter.use(express.json({ limit: '2mb' }));
 
+function isScraperAuthRequired(): boolean {
+  const configured = (process.env.SCRAPER_API_KEY || '').trim();
+  const envName = (process.env.APP_ENV || process.env.NODE_ENV || 'development').trim().toLowerCase();
+  if (configured) return true;
+  return envName === 'test' || envName === 'production' || Boolean(process.env.VITEST);
+}
+
 function requireScraperAuth(req: Request, res: Response, next: NextFunction): void {
+  if (!isScraperAuthRequired()) {
+    next();
+    return;
+  }
+
   const configured = (process.env.SCRAPER_API_KEY || '').trim();
   if (!configured) {
     res.status(503).json({
@@ -82,6 +94,7 @@ apiRouter.get('/health', async (_req: Request, res: Response) => {
     environment: process.env.APP_ENV || process.env.NODE_ENV || 'development',
     database: dbHealth,
     scheduler_running: false,
+    auth_required: isScraperAuthRequired(),
     timestamp: new Date().toISOString(),
   });
 });
@@ -957,30 +970,6 @@ const SOURCES_META = [
     enabled: true,
     interval_seconds: 300,
     notes: 'Collecte les prix réels en MAD, SKUs et avis vérifiés ; détection différentielle sans doublon.',
-  },
-  {
-    id: 'ultrapc',
-    name: 'UltraPC Maroc (Matériel Informatique)',
-    platform: 'UltraPC',
-    base_url: 'https://www.ultrapc.ma',
-    automation_policy: 'Catalogue PrestaShop public autorisé par robots.txt',
-    scraper_mode: 'UltraPCScraper (Dataset CSV vérifié)',
-    is_executable: true,
-    enabled: true,
-    interval_seconds: 300,
-    notes: 'Prix réels en MAD depuis ultrapc.ma ; aucun avis client textuel disponible sur cette source.',
-  },
-  {
-    id: 'authorized_catalog',
-    name: 'Books to Scrape (Catalogue Public GBP)',
-    platform: 'BooksToScrape',
-    base_url: 'https://books.toscrape.com',
-    automation_policy: "Source ouverte publique dédiée à l'expérimentation scraping (devise GBP)",
-    scraper_mode: 'AuthorizedSourceScraper (Dataset CSV vérifié)',
-    is_executable: true,
-    enabled: true,
-    interval_seconds: 900,
-    notes: 'Devise réelle GBP conservée sans taux de change fictif ; source académique de référence.',
   },
   {
     id: 'amazon',

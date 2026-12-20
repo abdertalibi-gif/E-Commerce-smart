@@ -9,8 +9,6 @@ import {
 
 const STALE_DAYS_BY_SOURCE: Record<string, number> = {
   jumia: 7,
-  ultrapc: 7,
-  authorized_catalog: 14,
   amazon: 7,
 };
 

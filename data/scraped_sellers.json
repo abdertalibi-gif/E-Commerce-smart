@@ -1,0 +1,20 @@
+[
+  {
+    "id": 1,
+    "name": "Jumia Maroc",
+    "platform": "Jumia",
+    "website_url": "https://www.jumia.ma"
+  },
+  {
+    "id": 2,
+    "name": "UltraPC Maroc",
+    "platform": "UltraPC",
+    "website_url": "https://www.ultrapc.ma"
+  },
+  {
+    "id": 3,
+    "name": "Books to Scrape",
+    "platform": "BooksToScrape",
+    "website_url": "https://books.toscrape.com"
+  }
+]

@@ -192,10 +192,15 @@ function readCsvFile(relPath: string): Record<string, string>[] {
   return parseCsv(raw);
 }
 
+const ALLOWED_STORE_IDS = new Set(['jumia', 'amazon']);
+
+function isAllowedStore(platformOrSource?: string | null): boolean {
+  const norm = (platformOrSource || '').trim().toLowerCase();
+  return ALLOWED_STORE_IDS.has(norm);
+}
+
 const DEFAULT_WEBSITE_BY_PLATFORM: Record<string, string> = {
   Jumia: 'https://www.jumia.ma',
-  UltraPC: 'https://www.ultrapc.ma',
-  BooksToScrape: 'https://books.toscrape.com',
   Amazon: 'https://www.amazon.fr',
 };
 
@@ -232,6 +237,9 @@ function loadStore(): DataStore {
   for (const r of datasetRows) {
     const id = Number(r.product_id);
     if (!Number.isFinite(id) || id <= 0) continue;
+    const platform = (r.platform || 'Autre').trim();
+    const source = (r.source || 'manual').trim();
+    if (!isAllowedStore(platform) && !isAllowedStore(source)) continue;
 
     productMap.set(id, {
       id,
@@ -241,7 +249,7 @@ function loadStore(): DataStore {
       category: normalizeCategory(r.category),
       description: r.description?.trim() || null,
       image_url: null,
-      source: (r.source || 'manual').trim(),
+      source,
       source_url: sanitizePublicUrl(r.source_url),
       created_at: r.created_at || new Date().toISOString(),
       url_is_valid: r.url_is_valid?.toLowerCase() === 'true',
@@ -250,7 +258,6 @@ function loadStore(): DataStore {
 
     const sellerId = Number(r.seller_id);
     if (Number.isFinite(sellerId) && sellerId > 0 && !sellerMap.has(sellerId)) {
-      const platform = (r.platform || 'Autre').trim();
       sellerMap.set(sellerId, {
         id: sellerId,
         name: (r.seller_name || platform).trim(),
@@ -269,6 +276,9 @@ function loadStore(): DataStore {
     if (!Number.isFinite(id) || !Number.isFinite(product_id) || !Number.isFinite(price)) continue;
 
     const platform = (r.platform || 'Autre').trim();
+    const source = (r.source || 'manual').trim();
+    if (!isAllowedStore(platform) && !isAllowedStore(source)) continue;
+
     const seller_name = (r.seller_name || platform).trim();
     if (Number.isFinite(seller_id) && seller_id > 0 && !sellerMap.has(seller_id)) {
       sellerMap.set(seller_id, {
@@ -288,7 +298,7 @@ function loadStore(): DataStore {
       price,
       currency: (r.currency || 'MAD').trim().toUpperCase(),
       availability: (r.availability || 'unverified').trim(),
-      source: (r.source || 'manual').trim(),
+      source,
       source_url: sanitizePublicUrl(r.source_url),
       verification_status: (r.verification_status || 'verified').trim().toLowerCase(),
       collected_at: r.collected_at || new Date().toISOString(),
@@ -304,6 +314,10 @@ function loadStore(): DataStore {
     const rating = Number(r.rating);
     if (!Number.isFinite(id) || !Number.isFinite(product_id)) continue;
 
+    const platform = (r.platform || 'Autre').trim();
+    const source = (r.source || 'manual').trim();
+    if (!isAllowedStore(platform) && !isAllowedStore(source)) continue;
+
     const prod = productMap.get(product_id);
     reviews.push({
       id,
@@ -311,11 +325,11 @@ function loadStore(): DataStore {
       product_name: prod?.name || `Produit #${product_id}`,
       seller_id,
       seller_name: (r.seller_name || 'Vendeur').trim(),
-      platform: (r.platform || 'Autre').trim(),
+      platform,
       rating: Number.isFinite(rating) ? Math.min(5, Math.max(1, Math.round(rating))) : 5,
       review_text: (r.review_text || '').trim(),
       author: r.author?.trim() || 'Acheteur',
-      source: (r.source || 'manual').trim(),
+      source,
       source_url: sanitizePublicUrl(r.source_url),
       verification_status: (r.verification_status || 'verified').trim().toLowerCase(),
       review_date: r.review_date || r.collected_at || new Date().toISOString(),
@@ -327,11 +341,13 @@ function loadStore(): DataStore {
   for (const r of jobRows) {
     const id = Number(r.job_id);
     if (!Number.isFinite(id)) continue;
+    const jobSource = (r.source || '').trim();
+    if (!isAllowedStore(jobSource)) continue;
     const collected = Number(r.products_collected) || 0;
     const errText = r.errors?.trim() || null;
     scrapingJobs.push({
       id,
-      source: (r.source || '').trim(),
+      source: jobSource,
       status: (r.status || 'completed').trim(),
       started_at: r.started_at || new Date().toISOString(),
       finished_at: r.finished_at?.trim() || null,
