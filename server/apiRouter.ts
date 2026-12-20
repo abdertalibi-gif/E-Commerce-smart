@@ -45,7 +45,13 @@ export const apiRouter = express.Router();
 apiRouter.use(express.json({ limit: '2mb' }));
 
 function requireScraperAuth(req: Request, res: Response, next: NextFunction): void {
-  const configured = (process.env.SCRAPER_API_KEY || '0fb684f650895e09213f4eb7dd7f88b4').trim();
+  const configured = (process.env.SCRAPER_API_KEY || '').trim();
+  if (!configured) {
+    res.status(503).json({
+      detail: 'Configuration serveur manquante : définissez SCRAPER_API_KEY avant de lancer une collecte.',
+    });
+    return;
+  }
 
   const authHeader = req.headers.authorization || '';
   const bearer = authHeader.toLowerCase().startsWith('bearer ')

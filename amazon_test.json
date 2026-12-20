@@ -1,0 +1,14 @@
+{
+    "platform": "Amazon",
+    "url": "https://www.amazon.com/dp/B0BSHF7WHW",
+    "asin": "B0BSHF7WHW",
+    "title": "Exemple de Produit Amazon",
+    "price": "$29.99",
+    "rating": "4.5 out of 5 stars",
+    "reviews": "128 ratings",
+    "brand": "Brand Name",
+    "availability": "In Stock.",
+    "description": "Ceci est une description de test du produit Amazon.",
+    "image": "https://images-na.ssl-images-amazon.com/images/I/placeholder.jpg",
+    "scraped_at": "2026-12-20T15:40:47.424022"
+}

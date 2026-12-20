@@ -95,6 +95,30 @@ describe('Node/Express Real-Time Scraping Monitor & SSE', () => {
     }
   });
 
+  it('reports missing server configuration separately from an invalid API key', async () => {
+    delete process.env.SCRAPER_API_KEY;
+    const missingConfigRes = await fetch(`${baseUrl}/scraping/jobs/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source: 'authorized_catalog', max_pages: 1 }),
+    });
+    expect(missingConfigRes.status).toBe(503);
+    expect(await missingConfigRes.json()).toMatchObject({
+      detail: expect.stringContaining('SCRAPER_API_KEY'),
+    });
+
+    process.env.SCRAPER_API_KEY = TEST_API_KEY;
+    const invalidKeyRes = await fetch(`${baseUrl}/scraping/jobs/start`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer invalid-test-key',
+      },
+      body: JSON.stringify({ source: 'authorized_catalog', max_pages: 1 }),
+    });
+    expect(invalidKeyRes.status).toBe(401);
+  });
+
   it('streams all real scraping events over SSE and reports PARTIAL_SUCCESS when Postgres DB is not configured', async () => {
     setScraperTestHooks({
       minDelayMs: 0,

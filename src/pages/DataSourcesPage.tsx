@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { ExternalLink, Eye, Play, RefreshCw, Settings2 } from 'lucide-react';
 import type { Language, LiveDataSourceItem } from '../types';
 import { formatDateShort, safeExternalUrl } from '../lib/utils';
@@ -71,13 +71,14 @@ export function DataSourcesPage({
   const [inspectedLiveSource, setInspectedLiveSource] = useState<LiveDataSourceItem | null>(null);
 
   // Token conservé uniquement en mémoire React (jamais en localStorage)
-  const [scraperKey, setScraperKey] = useState('sei_default_scraper_key_2026');
+  const [scraperKey, setScraperKey] = useState('');
   const [selectedSource, setSelectedSource] = useState<ScrapingSourceId>('jumia');
   const [startingSource, setStartingSource] = useState<string | null>(null);
   const [triggerError, setTriggerError] = useState<string | null>(null);
   const [triggerSuccess, setTriggerSuccess] = useState<string | null>(null);
   const [proxyStatusOverride, setProxyStatusOverride] = useState<ProxyStatusInfo | null>(null);
   const [checkingProxy, setCheckingProxy] = useState(false);
+  const startInFlightRef = useRef(false);
 
   const liveQuery = useAsyncData(async () => {
     const [sources, jobs, health, refreshStatus, proxyStatus] = await Promise.all([
@@ -126,6 +127,7 @@ export function DataSourcesPage({
   });
 
   const handleRunScraper = async (sourceId: ScrapingSourceId) => {
+    if (startInFlightRef.current) return;
     setTriggerError(null);
     setTriggerSuccess(null);
     if (!scraperKey.trim()) {
@@ -137,6 +139,7 @@ export function DataSourcesPage({
       return;
     }
 
+    startInFlightRef.current = true;
     setStartingSource(sourceId);
     try {
       const job = await intelligenceService.startLiveScrapingJob(
@@ -162,6 +165,7 @@ export function DataSourcesPage({
         setTriggerError(err instanceof Error ? err.message : 'Erreur lors du lancement.');
       }
     } finally {
+      startInFlightRef.current = false;
       setStartingSource(null);
     }
   };
