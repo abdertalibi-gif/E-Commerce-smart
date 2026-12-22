@@ -1,0 +1,29 @@
+{
+  "site": "jumia",
+  "source": "jumia",
+  "scraped_at": "2026-12-22T18:31:32.567837+00:00",
+  "date": "2026-12-22",
+  "status": "completed",
+  "products_count": 2,
+  "products": [
+    {
+      "name": "Test Item Changed",
+      "price": 135.0,
+      "currency": "MAD",
+      "url": "https://www.jumia.ma/item-1.html",
+      "image": null,
+      "availability": "in_stock",
+      "extracted_at": "2026-12-22T18:31:32.376416+00:00"
+    },
+    {
+      "name": "Test Item New",
+      "price": 42.5,
+      "currency": "MAD",
+      "url": "https://www.jumia.ma/item-2.html",
+      "image": null,
+      "availability": "in_stock",
+      "extracted_at": "2026-12-22T18:31:32.376450+00:00"
+    }
+  ],
+  "errors": []
+}

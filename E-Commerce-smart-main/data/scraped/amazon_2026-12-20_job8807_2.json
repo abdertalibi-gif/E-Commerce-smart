@@ -1,0 +1,22 @@
+{
+  "site": "amazon",
+  "source": "amazon",
+  "scraped_at": "2026-12-20T16:52:25.794Z",
+  "date": "2026-12-20",
+  "status": "partial_success",
+  "products_count": 1,
+  "products": [
+    {
+      "name": "Test Cable",
+      "price": 12.5,
+      "currency": "EUR",
+      "url": "https://www.amazon.fr",
+      "image": null,
+      "availability": "unverified",
+      "extracted_at": "2026-12-20T16:52:25.782Z"
+    }
+  ],
+  "errors": [
+    "DATABASE_URL non configurée : import appliqué en mémoire runtime locale uniquement (non persisté dans Neon PostgreSQL)."
+  ]
+}

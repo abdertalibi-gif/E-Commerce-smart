@@ -1,0 +1,20 @@
+{
+  "site": "jumia",
+  "source": "jumia",
+  "scraped_at": "2026-12-20T17:21:22.307224+00:00",
+  "date": "2026-12-20",
+  "status": "completed",
+  "products_count": 1,
+  "products": [
+    {
+      "name": "Laptop Test",
+      "price": 7990.0,
+      "currency": "MAD",
+      "url": "https://www.jumia.ma/10-laptop.html",
+      "image": null,
+      "availability": "in_stock",
+      "extracted_at": "2026-12-20T17:21:22.292458+00:00"
+    }
+  ],
+  "errors": []
+}

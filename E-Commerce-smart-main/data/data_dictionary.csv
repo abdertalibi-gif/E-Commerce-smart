@@ -1,0 +1,108 @@
+# Data Dictionary
+
+## Variable Definitions for Final Dataset
+
+### 1. Core Product Variables
+
+| Variable Name | Type | Description | Source |
+|---|---|---|---|
+| `product_id` | Integer | Identifiant interne SQLAlchemy, clé primaire | Base de données Neon |
+| `model_ref` | String | Référence modèle fournie par la source (ex: `JUM-VIDOPROJECTEUR`) | Scraped product |
+| `product_name` | String | Nom du produit tel qu'affiché sur la fiche | Scraped product (nettoyé) |
+| `brand` | String | Marque du produit (extrait du nom ou fournie) | Scraped/Mapped |
+| `category` | String | Catégorie normalisée (Électronique, Informatique, Livres, etc.) | Scraped/Normalized |
+| `source` | String | Plateforme origine : `jumia`, `ultrapc`, `authorized_catalog`, `amazon` | Scraped |
+| `source_url` | String | URL de la fiche produit source (masquée si page de connexion) | Scraped then sanitized |
+| `collection_date` | Date | Date de collecte (UTC) | `collected_at` du PriceHistory |
+
+### 2. Price Variables
+
+| Variable Name | Type | Description | Source |
+|---|---|---|---|
+| `price_id` | Integer | Clé primaire PriceHistory | Base de données |
+| `product_id` | Foreign Key | Référence le produit | Base de données |
+| `seller_id` | Foreign Key | Référence le vendeur | Base de données |
+| `price` | Numeric(12,2) | Prix unitaire en devise native | PriceHistory.price |
+| `currency` | String(10) | Devise : `MAD`, `GBP`, `EUR` | PriceHistory.currency |
+| `original_price` | Numeric(12,2) | Prix original avant promotion (si applicable) | Added by quality pipeline |
+| `raw_price_text` | String | Texte brut du prix tel collecté | Scraped raw |
+| `verification_status` | String | `verified`, `unverified`, `stale`, `rejected` | PriceHistory.status |
+| `last_verified_at` | Datetime | Dernière vérification de validité | Quality pipeline |
+
+### 3. Seller Variables
+
+| Variable Name | Type | Description | Source |
+|---|---|---|---|
+| `seller_id` | Integer | Clé primaire Seller | Base de données |
+| `platform` | String | Plateforme : `Jumia`, `UltraPC`, `BooksToScrape` | Base de données |
+| `seller_name` | String | Nom du vendeur tel qu'affiché | Scraped |
+| `products_tracked` | Integer | Nombre de produits suivis par ce vendeur | Compte SQL |
+| `avg_price_mad` | Float | Prix moyen en MAD (converti) | Calculated |
+| `currency` | String | Devise principale du vendeur | Derived |
+| `price_index_vs_market` | Float | Indice du prix du vendeur vs marché (100 = moyenne) | Calculated |
+| `avg_rating` | Float | Note moyenne sur 5 | Reviews table |
+| `total_reviews` | Integer | Nombre total d'avis | Reviews table |
+| `top_categories` | String[] | Categories principales vécues par ce vendeur | Derived |
+
+### 4. Review Variables
+
+| Variable Name | Type | Description | Source |
+|---|---|---|---|
+| `review_id` | Integer | Clé primaire Review | Base de données |
+| `product_id` | Foreign Key | Produit associé | Base de données |
+| `seller_id` | Foreign Key | Vendeur associé | Base de données |
+| `rating` | Integer | Note sur 5 (1-5) | Scraped |
+| `review_text` | Text | Texte complet de l'avis | Scraped |
+| `review_date` | Date | Date de publication de l'avis | Scraped |
+| `verified_purchase` | Boolean | Achat vérifié ou non | Scraped/mapped |
+| `sentiment_label` | String | `positive`, `negative`, `neutre` | NLP result |
+| `sentiment_score` | Float | Score de polarité [-1, 1] | NLP result |
+| `language_detected` | String | Langue de l'avis : `ar`, `fr`, `en`, etc. | Preprocessing |
+
+### 5. Quality Control Variables
+
+| Variable Name | Type | Description | Source |
+|---|---|---|---|
+| `quality_score` | Float | Score d'intégrité global [0, 100] | ML data-quality endpoint |
+| `missing_product_urls` | Integer | Nombre de produits sans URL traçable | ML report |
+| `missing_price_urls` | Integer | Nombre de prix sans URL traçable | ML report |
+| `duplicate_product_names` | Integer | Groupes de noms dupliqués détectés | ML report |
+| `invalid_prices` | Integer | Prix invalides (≤ 0, non finis) | Data validation |
+| `unverified_prices` | Integer | Prix sans statut `verified` | Data quality |
+| `unverified_reviews` | Integer | Avis sans statut vérifié | Data quality |
+| `stale_observations` | Integer | Observations hors période de fraîcheur | Data quality |
+| `missing_currency` | Integer | Enregistrements sans devise | Data validation |
+| `empty_review_texts` | Integer | Avis vides après nettoyage | Data quality |
+| `duplicate_skus` | Integer | Produits avec mêmes références mais noms différents | Data audit |
+
+### 6. Currency & Conversion Variables
+
+| Variable Name | Type | Description | Source |
+|---|---|---|---|
+| `primary_currency` | String | Devise principale du dataset | Calculated (MAD ou GBP) |
+| `currency_conversion_rate` | Float | Taux de change MAD/GBP/EUR au jour de la collecte | External API (optionnel) |
+| `price_mad_equivalent` | Numeric | Prix converti en MARD s'il était en GBP/EUR | Calculated si needed |
+| `multi_currency_detected` | Boolean | `True` si plusieurs devises dans le dataset | Calculated |
+
+### 7. Temporal Variables
+
+| Variable Name | Type | Description | Source |
+|---|---|---|---|
+| `first_observed_at` | Date | Date du premier relevé pour ce produit | MIN(collected_at) |
+| `last_observed_at` | Date | Date du dernier relevé pour ce produit | MAX(collected_at) |
+| `observation_count` | Integer | Nombre total de relevés prix pour ce produit | COUNT(*) |
+| `price_span_days` | Integer | Durée entre first_observed et last_observed | Calculated |
+| `price_volatility` | Float | Indice de volatilité des prix (écart-type / moyenne) | Calculated |
+
+### 8. Data Quality Flags
+
+| Variable Name | Type | Description | Threshold |
+|---|---|---|---|
+| `is_price_valid` | Boolean | `True` si price > 0 et currency valide | price > 0 |
+| `has_source_url` | Boolean | `True` si source_url commence par http/https | URL valide |
+| `is_category_normalized` | Boolean | `True` si catégorie dans l'ensemble normalisé | Catégories canoniques |
+| `is_within_freshness` | Boolean | `True` si observation dans fenêtre de fraîcheur | ≤ 7j jumia, ≤ 14j catalog |
+| `has_seller_info` | Boolean | `True` si seller_name n'est pas vide | seller_name ≠ "" |
+| `has_review_data` | Boolean | `True` si review_count > 0 | review_count > 0 |
+
+---

@@ -1,0 +1,20 @@
+{
+  "site": "jumia",
+  "source": "jumia",
+  "scraped_at": "2026-12-22T18:31:43.161788+00:00",
+  "date": "2026-12-22",
+  "status": "completed",
+  "products_count": 1,
+  "products": [
+    {
+      "name": "Produit Test",
+      "price": 100.0,
+      "currency": "MAD",
+      "url": "https://www.jumia.ma/test-one.html",
+      "image": null,
+      "availability": "in_stock",
+      "extracted_at": "2026-12-22T18:31:43.088072+00:00"
+    }
+  ],
+  "errors": []
+}

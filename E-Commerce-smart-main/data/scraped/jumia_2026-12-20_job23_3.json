@@ -1,0 +1,22 @@
+{
+  "site": "jumia",
+  "source": "jumia",
+  "scraped_at": "2026-12-20T16:27:49.356Z",
+  "date": "2026-12-20",
+  "status": "partial_success",
+  "products_count": 1,
+  "products": [
+    {
+      "name": "Alpha Smart Watch",
+      "price": 29.5,
+      "currency": "MAD",
+      "url": "https://www.jumia.ma/alpha-smart-watch-101.html",
+      "image": null,
+      "availability": "unverified",
+      "extracted_at": "2026-12-20T16:27:49.355Z"
+    }
+  ],
+  "errors": [
+    "DATABASE_URL non configurée : écritures appliquées en mémoire runtime locale uniquement (non persistées dans Neon PostgreSQL)."
+  ]
+}

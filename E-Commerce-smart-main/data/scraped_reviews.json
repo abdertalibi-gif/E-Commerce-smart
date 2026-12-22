@@ -1,0 +1,67 @@
+[
+  {
+    "id": 1,
+    "product_id": 1,
+    "seller_id": 1,
+    "rating": 5,
+    "review_text": "تلفاز رائع — تلفاز رائع وصورة ممتازة",
+    "review_date": "2026-11-27T00:00:00+00:00",
+    "collected_at": "2026-12-08T13:30:36.296993+00:00",
+    "author": "Taha",
+    "source": "jumia",
+    "source_url": "https://www.jumia.ma/catalog/productratingsreviews/sku/IT879EA0J5XK4NAFAMZ/",
+    "verification_status": "verified"
+  },
+  {
+    "id": 2,
+    "product_id": 6,
+    "seller_id": 1,
+    "rating": 5,
+    "review_text": "جيد جدا — منتج جيد دو جودة عالية",
+    "review_date": "2026-10-20T00:00:00+00:00",
+    "collected_at": "2026-12-08T13:30:36.299023+00:00",
+    "author": "abdessamad",
+    "source": "jumia",
+    "source_url": "https://www.jumia.ma/catalog/productratingsreviews/sku/RE466EA09T6SONAFAMZ/",
+    "verification_status": "verified"
+  },
+  {
+    "id": 3,
+    "product_id": 6,
+    "seller_id": 1,
+    "rating": 5,
+    "review_text": "livraison rapide — Franchement surpris par la rapidité de livraison.\nCommandé le soir sur Jumia et reçu dès le lendemain dans ma ville. Merci au vendeur pour son sérieux et son professionnalisme.\n\nLe support REVOLUTION N470 est vraiment élégant et donne une impression de qualité dès l’ouverture. Une fois installé, le rendu est très propre et solide. Exactement ce que je cherchais pour mon téléviseur 55 pouces.\n\nTrès satisfait de cet achat.",
+    "review_date": "2026-05-21T00:00:00+00:00",
+    "collected_at": "2026-12-08T13:30:36.299023+00:00",
+    "author": "ILYAS",
+    "source": "jumia",
+    "source_url": "https://www.jumia.ma/catalog/productratingsreviews/sku/RE466EA09T6SONAFAMZ/",
+    "verification_status": "verified"
+  },
+  {
+    "id": 4,
+    "product_id": 6,
+    "seller_id": 1,
+    "rating": 4,
+    "review_text": "مزيانة — جات هي هديك فالحيط وصحيحة",
+    "review_date": "2025-12-16T00:00:00+00:00",
+    "collected_at": "2026-12-08T13:30:36.299023+00:00",
+    "author": "Mohamed",
+    "source": "jumia",
+    "source_url": "https://www.jumia.ma/catalog/productratingsreviews/sku/RE466EA09T6SONAFAMZ/",
+    "verification_status": "verified"
+  },
+  {
+    "id": 5,
+    "product_id": 6,
+    "seller_id": 1,
+    "rating": 5,
+    "review_text": "good — Please set an good price",
+    "review_date": "2025-10-27T00:00:00+00:00",
+    "collected_at": "2026-12-08T13:30:36.299023+00:00",
+    "author": "OUSSAMA",
+    "source": "jumia",
+    "source_url": "https://www.jumia.ma/catalog/productratingsreviews/sku/RE466EA09T6SONAFAMZ/",
+    "verification_status": "verified"
+  }
+]

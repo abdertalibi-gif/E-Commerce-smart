@@ -1,0 +1,20 @@
+{
+  "site": "authorized_catalog",
+  "source": "authorized_catalog",
+  "scraped_at": "2026-12-20T16:05:04.615Z",
+  "date": "2026-12-20",
+  "status": "completed",
+  "products_count": 1,
+  "products": [
+    {
+      "name": "Alpha Intelligence Book",
+      "price": 29.5,
+      "currency": "GBP",
+      "url": "https://books.toscrape.com/catalogue/catalogue/alpha_101/index.html",
+      "image": null,
+      "availability": "in_stock",
+      "extracted_at": "2026-12-20T16:05:04.614Z"
+    }
+  ],
+  "errors": []
+}

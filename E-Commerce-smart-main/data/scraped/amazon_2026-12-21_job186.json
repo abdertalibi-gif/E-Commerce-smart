@@ -1,0 +1,29 @@
+{
+  "site": "amazon",
+  "source": "amazon",
+  "scraped_at": "2026-12-21T18:28:04.130Z",
+  "date": "2026-12-21",
+  "status": "completed",
+  "products_count": 2,
+  "products": [
+    {
+      "name": "Logitech MX Master 3S Souris Sans Fil",
+      "price": 99.99,
+      "currency": "EUR",
+      "url": "https://www.amazon.fr/dp/B0CL5KNB9M",
+      "image": "https://m.media-amazon.com/images/I/61ni3t1ryQL._AC_UL320_.jpg",
+      "availability": "unverified",
+      "extracted_at": "2026-12-21T18:28:00.278Z"
+    },
+    {
+      "name": "Sony WH-1000XM5 Casque Bluetooth",
+      "price": 329,
+      "currency": "EUR",
+      "url": "https://www.amazon.fr/dp/B09XS7JWHH",
+      "image": "https://m.media-amazon.com/images/I/51aXvjzcukL._AC_UL320_.jpg",
+      "availability": "unverified",
+      "extracted_at": "2026-12-21T18:28:00.280Z"
+    }
+  ],
+  "errors": []
+}

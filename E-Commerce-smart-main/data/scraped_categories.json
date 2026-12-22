@@ -1,0 +1,44 @@
+[
+  {
+    "id": 1,
+    "name": "Electronics",
+    "slug": "electronics",
+    "description": null,
+    "created_at": "2026-12-08T13:30:49.183492+00:00"
+  },
+  {
+    "id": 2,
+    "name": "Computing",
+    "slug": "computing",
+    "description": null,
+    "created_at": "2026-12-08T13:30:53.483672+00:00"
+  },
+  {
+    "id": 3,
+    "name": "Home & Office",
+    "slug": "home-office",
+    "description": null,
+    "created_at": "2026-12-08T13:30:56.032402+00:00"
+  },
+  {
+    "id": 4,
+    "name": "Électronique",
+    "slug": "lectronique",
+    "description": null,
+    "created_at": "2026-12-08T13:30:57.532845+00:00"
+  },
+  {
+    "id": 5,
+    "name": "Informatique",
+    "slug": "informatique",
+    "description": null,
+    "created_at": "2026-12-08T13:31:36.248193+00:00"
+  },
+  {
+    "id": 6,
+    "name": "Livres (Source Ouverte)",
+    "slug": "livres-source-ouverte",
+    "description": null,
+    "created_at": "2026-12-08T13:31:56.229732+00:00"
+  }
+]

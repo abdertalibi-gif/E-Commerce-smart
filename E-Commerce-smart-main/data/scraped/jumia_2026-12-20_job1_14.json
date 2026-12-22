@@ -1,0 +1,22 @@
+{
+  "site": "jumia",
+  "source": "jumia",
+  "scraped_at": "2026-12-20T16:21:01.282169+00:00",
+  "date": "2026-12-20",
+  "status": "partial_success",
+  "products_count": 1,
+  "products": [
+    {
+      "name": "Test Scraped Item",
+      "price": 199.5,
+      "currency": "MAD",
+      "url": "https://www.jumia.ma/test-01.html",
+      "image": null,
+      "availability": "unverified",
+      "extracted_at": "2026-12-20T16:21:01.270501+00:00"
+    }
+  ],
+  "errors": [
+    "Vérifications non persistées en Neon : migration additive en attente d'approbation."
+  ]
+}

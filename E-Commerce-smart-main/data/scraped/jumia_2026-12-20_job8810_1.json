@@ -1,0 +1,22 @@
+{
+  "site": "jumia",
+  "source": "jumia",
+  "scraped_at": "2026-12-20T18:06:22.524Z",
+  "date": "2026-12-20",
+  "status": "partial_success",
+  "products_count": 1,
+  "products": [
+    {
+      "name": "Test Smartphone 5G 128Go",
+      "price": 1499,
+      "currency": "MAD",
+      "url": "https://www.jumia.ma/test-smartphone-5g-12345.html",
+      "image": null,
+      "availability": "in_stock",
+      "extracted_at": "2026-12-20T18:06:22.524Z"
+    }
+  ],
+  "errors": [
+    "DATABASE_URL non configurée : écritures appliquées en mémoire runtime locale uniquement (non persistées dans Neon PostgreSQL)."
+  ]
+}

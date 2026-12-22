@@ -1,0 +1,20 @@
+{
+  "site": "jumia",
+  "source": "jumia",
+  "scraped_at": "2026-12-20T17:03:49.017Z",
+  "date": "2026-12-20",
+  "status": "completed",
+  "products_count": 1,
+  "products": [
+    {
+      "name": "Alpha Smart Watch",
+      "price": 29.5,
+      "currency": "MAD",
+      "url": "https://www.jumia.ma/alpha-smart-watch-101.html",
+      "image": null,
+      "availability": "unverified",
+      "extracted_at": "2026-12-20T17:03:49.016Z"
+    }
+  ],
+  "errors": []
+}

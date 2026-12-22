@@ -1,0 +1,20 @@
+{
+  "site": "jumia",
+  "source": "jumia",
+  "scraped_at": "2026-12-20T17:21:52.939Z",
+  "date": "2026-12-20",
+  "status": "completed",
+  "products_count": 1,
+  "products": [
+    {
+      "name": "Itel Smart TV 43 Pouces - L4360",
+      "price": 2149,
+      "currency": "MAD",
+      "url": "https://www.jumia.ma/itel-smart-tv-43-pouces-l4360-67498123.html",
+      "image": "https://ma.jumia.is/unsafe/fit-in/500x500/filters:fill(white)/product/32/189476/1.jpg?1185",
+      "availability": "in_stock",
+      "extracted_at": "2026-12-20T17:21:52.272Z"
+    }
+  ],
+  "errors": []
+}
