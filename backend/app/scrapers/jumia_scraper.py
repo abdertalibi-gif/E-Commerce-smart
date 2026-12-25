@@ -233,6 +233,52 @@ class JumiaScraper(BaseScraper):
             if validated:
                 items.append(validated)
 
+        if not items:
+            h1 = soup.select_one("h1.-fs20, h1")
+            price_el = soup.select_one("span.-b.-fs24, .-b.-ltr.-tal.-fs24, .prc")
+            if h1 and price_el:
+                price = self.parse_price(price_el.get_text(strip=True))
+                title = h1.get_text(" ", strip=True)
+                if price is not None and title:
+                    canonical_el = soup.select_one('link[rel="canonical"]')
+                    canonical = str(canonical_el.get("href") or "").strip() if canonical_el else website_url
+                    sku_el = soup.select_one("[data-sku], input[name='sku']")
+                    sku_raw = str(sku_el.get("data-sku") or sku_el.get("value") or "").strip() if sku_el else ""
+                    if not sku_raw:
+                        m_sku = re.search(r"-([a-zA-Z0-9]+)\.html", canonical)
+                        sku_raw = m_sku.group(1) if m_sku else re.sub(r"[^A-Z0-9]", "", title.upper())[:14]
+                    brand_el = soup.select_one(".-pvxs a[href*='/'], [data-track-brand]")
+                    raw_brand = brand_el.get_text(" ", strip=True) if brand_el else (title.split(" ")[0] if title else "Non spécifiée")
+                    img_el = soup.select_one("#imgs a.itm img, .image-wrapper img, img.-fw.-fh, meta[property='og:image']")
+                    img_url = None
+                    if img_el:
+                        cand_img = str(img_el.get("data-src") or img_el.get("src") or img_el.get("content") or "").strip()
+                        if cand_img.startswith("http"):
+                            img_url = cand_img
+                    stock_text = soup.select_one(".stock, [data-stock], .-df.-i-ctr.-pts, p")
+                    stock_raw = stock_text.get_text(" ", strip=True).lower() if stock_text else ""
+                    availability = "in_stock" if ("stock" in stock_raw or "article" in stock_raw or "disponible" in stock_raw) else "unverified"
+                    candidate = ScrapedProduct(
+                        name=title,
+                        brand=raw_brand or "Non spécifiée",
+                        model_ref=f"JUM-{sku_raw}",
+                        external_id=sku_raw or None,
+                        category="Électronique",
+                        price=price,
+                        currency="MAD",
+                        seller_name="Jumia Maroc",
+                        platform="Jumia",
+                        website_url=website_url,
+                        source_url=canonical,
+                        availability=availability,
+                        verification_status="verified",
+                        collected_at=self.utc_now(),
+                        image_url=img_url,
+                    )
+                    validated = self.validate_product(candidate)
+                    if validated:
+                        items.append(validated)
+
         next_link = soup.select_one('a[aria-label="Page suivante"], a.pg[href*="page="]')
         next_url = str(next_link.get("href")) if next_link and next_link.get("href") else None
         return self.deduplicate_products(items), next_url, review_counts_by_sku

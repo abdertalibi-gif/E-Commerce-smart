@@ -1,0 +1,22 @@
+{
+  "site": "amazon",
+  "source": "amazon",
+  "scraped_at": "2026-12-20T18:06:22.500Z",
+  "date": "2026-12-20",
+  "status": "partial_success",
+  "products_count": 1,
+  "products": [
+    {
+      "name": "Logitech MX Master 3S",
+      "price": 99.99,
+      "currency": "EUR",
+      "url": "https://www.amazon.fr/dp/B0CL5KNB9M",
+      "image": null,
+      "availability": "unverified",
+      "extracted_at": "2026-12-20T18:06:22.499Z"
+    }
+  ],
+  "errors": [
+    "DATABASE_URL non configurée : import appliqué en mémoire runtime locale uniquement (non persisté dans Neon PostgreSQL)."
+  ]
+}

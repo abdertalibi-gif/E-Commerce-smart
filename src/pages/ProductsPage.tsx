@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ExternalLink, LayoutGrid, List, Search, Star } from 'lucide-react';
+import { ExternalLink, LayoutGrid, List, Search, Sparkles, Star } from 'lucide-react';
 import type { Currency, Language, Product } from '../types';
 import { formatCurrency, formatDateShort, formatPercent, safeExternalUrl } from '../lib/utils';
 import { getUiCopy } from '../lib/i18n';
@@ -10,6 +10,7 @@ import { Button } from '../components/ui/button';
 import { SegmentedTabs } from '../components/ui/controls';
 import { ProductThumbnail } from '../components/common/ProductThumbnail';
 import { ProductDetailModal } from '../components/products/ProductDetailModal';
+import { ExtractProductModal } from '../components/scraping/ExtractProductModal';
 import { LiveStatusBanner } from '../components/common/LiveStatusBanner';
 import { EmptyStateView, ErrorStateView, LoadingSkeletonGrid } from '../components/common/StateViews';
 
@@ -41,6 +42,7 @@ export function ProductsPage({
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
   const [page, setPage] = useState(1);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  const [showExtractModal, setShowExtractModal] = useState(false);
 
   const effectiveQuery = (localSearch || globalSearch).trim().toLowerCase();
 
@@ -189,6 +191,15 @@ export function ProductsPage({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setShowExtractModal(true)}
+            className="border-[#6366F1]/40 text-[#6366F1] hover:bg-[#6366F1]/10 gap-1.5"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            {lang === 'fr' ? 'Extraire un produit (OK)' : 'Extract product (OK)'}
+          </Button>
           <SegmentedTabs
             value={viewMode}
             onChange={setViewMode}
@@ -476,6 +487,19 @@ export function ProductsPage({
         currency={currency}
         lang={lang}
         apiBaseUrl={apiBaseUrl}
+      />
+
+      <ExtractProductModal
+        isOpen={showExtractModal}
+        onClose={() => {
+          setShowExtractModal(false);
+          reload();
+        }}
+        lang={lang}
+        apiBaseUrl={apiBaseUrl}
+        onProductExtracted={() => {
+          reload();
+        }}
       />
     </div>
   );

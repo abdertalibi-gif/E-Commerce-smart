@@ -935,6 +935,57 @@ export const intelligenceService = {
     );
   },
 
+  async extractProductByUrl(
+    url: string,
+    apiKey = '',
+    baseUrl = DEFAULT_API_CONFIG.baseUrl
+  ): Promise<{
+    job_id: number;
+    status: string;
+    products_collected: number;
+    prices_detected: number;
+    price_changes: number;
+    errors: string | null;
+    product: Product | null;
+    message: string;
+  }> {
+    const trimmedKey = apiKey.trim();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...(trimmedKey ? { Authorization: `Bearer ${trimmedKey}` } : {}),
+    };
+    const res = await apiRequest<{
+      job_id: number;
+      status: string;
+      products_collected: number;
+      prices_detected: number;
+      price_changes: number;
+      errors: string | null;
+      product: BackendProductOut | null;
+      message: string;
+    }>(
+      '/scraping/extract-product',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ url }),
+      },
+      baseUrl,
+      25000
+    );
+
+    return {
+      job_id: res.job_id,
+      status: res.status,
+      products_collected: res.products_collected,
+      prices_detected: res.prices_detected,
+      price_changes: res.price_changes,
+      errors: res.errors,
+      product: res.product ? mapBackendProduct(res.product) : null,
+      message: res.message,
+    };
+  },
+
   async importAmazonSnapshot(
     payload: {
       content: string;

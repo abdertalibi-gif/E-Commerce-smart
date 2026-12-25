@@ -1,0 +1,20 @@
+{
+  "site": "jumia",
+  "source": "jumia",
+  "scraped_at": "2026-12-20T18:07:34.597Z",
+  "date": "2026-12-20",
+  "status": "completed",
+  "products_count": 1,
+  "products": [
+    {
+      "name": "Samsung Galaxy A07 - 6,7\" - 64 GB + 4 GB Ram - Green - 1 ans de garantie",
+      "price": 1379,
+      "currency": "MAD",
+      "url": "https://www.jumia.ma/samsung-galaxy-a07-67-64-gb-4-gb-ram-green-1-ans-de-garantie-67237287.html",
+      "image": "https://ma.jumia.is/unsafe/fit-in/500x500/filters:fill(white)/product/78/273276/1.jpg?6010",
+      "availability": "unverified",
+      "extracted_at": "2026-12-20T18:07:33.843Z"
+    }
+  ],
+  "errors": []
+}

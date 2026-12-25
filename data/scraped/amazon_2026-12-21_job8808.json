@@ -1,0 +1,22 @@
+{
+  "site": "amazon",
+  "source": "amazon",
+  "scraped_at": "2026-12-21T21:38:29.519Z",
+  "date": "2026-12-21",
+  "status": "partial_success",
+  "products_count": 1,
+  "products": [
+    {
+      "name": "Apple AirPods Pro 2 Wireless Earbuds",
+      "price": 189.99,
+      "currency": "USD",
+      "url": "https://www.amazon.com/dp/B0D1XD1ZV3",
+      "image": "https://m.media-amazon.com/images/I/61f1YfTkTDL._AC_SL1500_.jpg",
+      "availability": "in_stock",
+      "extracted_at": "2026-12-21T21:38:29.518Z"
+    }
+  ],
+  "errors": [
+    "DATABASE_URL non configurée : import appliqué en mémoire runtime locale uniquement (non persisté dans Neon PostgreSQL)."
+  ]
+}

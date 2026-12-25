@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState, type ChangeEvent } from 'react';
-import { ExternalLink, Eye, Play, RefreshCw, Settings2, Upload } from 'lucide-react';
+import { ExternalLink, Eye, Play, RefreshCw, Settings2, Sparkles, Upload } from 'lucide-react';
 import type { Language, LiveDataSourceItem } from '../types';
 import { formatDateShort, safeExternalUrl } from '../lib/utils';
 import { getUiCopy } from '../lib/i18n';
@@ -13,6 +13,7 @@ import { Input } from '../components/ui/input';
 import { ModalDialog } from '../components/ui/dialog';
 import { LiveStatusBanner } from '../components/common/LiveStatusBanner';
 import { ScrapingMonitorPanel } from '../components/scraping/ScrapingMonitorPanel';
+import { ExtractProductModal } from '../components/scraping/ExtractProductModal';
 import { ErrorStateView, LoadingSkeletonGrid } from '../components/common/StateViews';
 
 type ScrapingSourceId = 'amazon' | 'jumia';
@@ -80,6 +81,7 @@ export function DataSourcesPage({
   const [triggerSuccess, setTriggerSuccess] = useState<string | null>(null);
   const [stuckJobId, setStuckJobId] = useState<number | null>(null);
   const [resettingJob, setResettingJob] = useState(false);
+  const [showExtractModal, setShowExtractModal] = useState(false);
   const [proxyStatusOverride, setProxyStatusOverride] = useState<ProxyStatusInfo | null>(null);
   const [checkingProxy, setCheckingProxy] = useState(false);
   const startInFlightRef = useRef(false);
@@ -429,6 +431,15 @@ export function DataSourcesPage({
                   : 'Running…'
                 : 'Run Scraping'}
             </Button>
+            <Button
+              variant="outline"
+              size="md"
+              onClick={() => setShowExtractModal(true)}
+              className="border-[#6366F1]/40 text-[#6366F1] hover:bg-[#6366F1]/10 gap-1.5"
+            >
+              <Sparkles className="h-4 w-4" />
+              {lang === 'fr' ? 'Extraire un produit (OK)' : 'Extract single product (OK)'}
+            </Button>
             <Button variant="outline" size="md" onClick={liveQuery.reload}>
               <RefreshCw className="h-4 w-4" />
               {lang === 'fr' ? 'Actualiser' : 'Refresh'}
@@ -765,6 +776,24 @@ export function DataSourcesPage({
           </div>
         )}
       </ModalDialog>
+      <ExtractProductModal
+        isOpen={showExtractModal}
+        onClose={() => {
+          setShowExtractModal(false);
+          liveQuery.reload();
+        }}
+        lang={lang}
+        apiBaseUrl={apiBaseUrl}
+        scraperKey={scraperKey}
+        onProductExtracted={(prod) => {
+          setTriggerSuccess(
+            lang === 'fr'
+              ? `Produit '${prod.name}' extrait et synchronisé avec succès en base !`
+              : `Product '${prod.name}' extracted and synced to DB successfully!`
+          );
+          liveQuery.reload();
+        }}
+      />
     </div>
   );
 }

@@ -926,6 +926,88 @@ export function parseJumiaHtml(
     });
   });
 
+  // Fallback: single Jumia product detail page (/....html)
+  if (items.length === 0) {
+    const h1 = $('h1.-fs20, h1').first();
+    const priceEl = $('span.-b.-fs24, .-b.-ltr.-tal.-fs24, .prc').first();
+    const title = h1.text().replace(/\s+/g, ' ').trim();
+    const price = parsePrice(priceEl.text());
+
+    if (title && price !== null) {
+      const canonical = $('link[rel="canonical"]').attr('href') || baseUrl;
+      const skuRaw =
+        $('[data-sku]').attr('data-sku') ||
+        $('input[name="sku"]').val() ||
+        canonical.match(/-([a-zA-Z0-9]+)\.html/)?.[1] ||
+        title.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 14);
+      const modelRef = `JUM-${String(skuRaw).trim()}`;
+
+      const brandCandidate =
+        $('.-pvxs a[href*="/"]').first().text().trim() ||
+        $('a[href*="/brand/"]').first().text().trim() ||
+        $('[data-track-brand]').first().text().trim();
+      const brand =
+        brandCandidate && brandCandidate.length < 50
+          ? brandCandidate
+          : title.split(' ')[0] || 'Non spécifiée';
+
+      const imgRaw =
+        $('#imgs a.itm img, .image-wrapper img, img.-fw.-fh').first().attr('data-src') ||
+        $('meta[property="og:image"]').attr('content') ||
+        null;
+      const imageUrl = imgRaw && /^https?:\/\//i.test(imgRaw.trim()) ? imgRaw.trim() : null;
+
+      const stockText = $(
+        '.stock, [data-stock], .-df.-i-ctr.-pts, p:contains("stock"), p:contains("article")'
+      )
+        .text()
+        .toLowerCase();
+      let availability: ScrapedCandidate['availability'] = 'unverified';
+      if (['épuisé', 'rupture', 'out of stock', 'indisponible'].some((k) => stockText.includes(k))) {
+        availability = 'out_of_stock';
+      } else if (
+        stockText.includes('en stock') ||
+        stockText.includes('article') ||
+        stockText.includes('disponible')
+      ) {
+        availability = 'in_stock';
+      }
+
+      const descText =
+        $('div.markup.-mhm, .-pvs.-fs14, #description')
+          .first()
+          .text()
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 300) || null;
+
+      const breadcrumbs = $('.brcld a, .c-b a, nav a')
+        .map((_i, el) => $(el).text().trim())
+        .get()
+        .filter((b) => b && b !== 'Accueil' && b !== 'Home');
+      const catCandidate = breadcrumbs.length > 0 ? breadcrumbs[breadcrumbs.length - 1] : 'Électronique';
+
+      items.push({
+        name: title,
+        brand,
+        model_ref: modelRef,
+        category: normalizeCategory(catCandidate),
+        price,
+        currency: 'MAD',
+        seller_name: 'Jumia Maroc',
+        platform: 'Jumia',
+        website_url: 'https://www.jumia.ma',
+        source_url: canonical,
+        availability,
+        description: descText,
+        image_url: imageUrl,
+        collected_at: new Date().toISOString(),
+      });
+    } else if (title || priceEl.length > 0) {
+      rejectedCount++;
+    }
+  }
+
   const nextHref = $('a[aria-label="Page suivante"], a.pg[href*="page="]').first().attr('href');
   let nextUrl: string | null = null;
   if (nextHref) {
@@ -1601,10 +1683,10 @@ async function executeJob(
         source,
         status: 'running',
         monitorStatus: 'RUNNING',
-        activity: `Analyse de ${item.name.slice(0, 70)} (${idx + 1}/${totalItems})`,
+        activity: `Analyse : ${item.name} (${idx + 1}/${totalItems})`,
         counters,
         progress,
-        data: { model_ref: item.model_ref, source_url: item.source_url },
+        data: { product_name: item.name, model_ref: item.model_ref, source_url: item.source_url },
       });
 
       let productId = 0;
@@ -1633,10 +1715,11 @@ async function executeJob(
         source,
         status: 'running',
         monitorStatus: 'RUNNING',
-        activity: `Prix détecté pour ${item.name.slice(0, 55)} : ${item.price.toFixed(2)} ${item.currency}`,
+        activity: `Produit : ${item.name} — Prix : ${item.price.toFixed(2)} ${item.currency}`,
         counters,
         progress,
         data: {
+          product_name: item.name,
           product_id: productId,
           model_ref: item.model_ref,
           price: item.price,

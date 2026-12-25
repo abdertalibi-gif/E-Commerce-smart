@@ -589,4 +589,50 @@ describe('Node/Express Real-Time Scraping Monitor & SSE', () => {
     expect(homeJob.status).toBe('failed');
     expect(homeJob.errors || '').toContain('/dp/ASIN');
   });
+
+  it('extracts a single Jumia product page via POST /scraping/extract-product', async () => {
+    const singleProductHtml = `
+      <html>
+        <head>
+          <link rel="canonical" href="https://www.jumia.ma/test-smartphone-5g-12345.html" />
+        </head>
+        <body>
+          <div data-sku="SKU-PHONE-99"></div>
+          <h1 class="-fs20">Test Smartphone 5G 128Go</h1>
+          <div class="-pvxs"><a href="/samsung/">Samsung</a></div>
+          <span class="-b -fs24">1,499.00 Dhs</span>
+          <div class="stock"><span>En stock</span></div>
+          <img id="imgs" data-src="https://ma.jumia.is/images/phone.jpg" />
+        </body>
+      </html>
+    `;
+
+    setScraperTestHooks({
+      minDelayMs: 0,
+      fetcher: async (url: string) => {
+        if (url.endsWith('/robots.txt')) return makeResponse(200, 'User-agent: *\nAllow: /\n');
+        return makeResponse(200, singleProductHtml);
+      },
+    });
+
+    const res = await fetch(`${baseUrl}/scraping/extract-product`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${TEST_API_KEY}`,
+      },
+      body: JSON.stringify({ url: 'https://www.jumia.ma/test-smartphone-5g-12345.html' }),
+    });
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      products_collected: number;
+      product: { name: string; brand: string; latest_price: number; availability: string } | null;
+    };
+    expect(body.products_collected).toBe(1);
+    expect(body.product).not.toBeNull();
+    expect(body.product?.name).toBe('Test Smartphone 5G 128Go');
+    expect(body.product?.latest_price).toBe(1499);
+    expect(body.product?.availability).toBe('in_stock');
+  });
 });

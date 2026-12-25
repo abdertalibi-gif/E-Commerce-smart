@@ -86,7 +86,8 @@ function getEventBadgeClass(eventType: string): string {
 function formatEventDetails(ev: ScrapingJobEventRecord): string | null {
   const d = ev.data || {};
   const parts: string[] = [];
-  if (typeof d.product === 'string' && d.product) parts.push(d.product);
+  const prodName = (d.product_name as string) || (d.product as string);
+  if (prodName) parts.push(prodName);
   if (typeof d.price === 'number') {
     const cur = typeof d.currency === 'string' ? d.currency : '';
     parts.push(`${d.price}${cur ? ` ${cur}` : ''}`);

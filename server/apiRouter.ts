@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import * as cheerio from 'cheerio';
 import {
   dataStore,
   isValidPriceObservation,
@@ -41,6 +42,7 @@ import {
   startScrapingJob,
   subscribeJobEvents,
   type ScrapingEventPayload,
+  type ScrapingSourceId,
 } from './realtimeScraping';
 
 export const apiRouter = express.Router();
@@ -1318,6 +1320,114 @@ apiRouter.post('/scraping/jobs/:jobId/cancel', requireScraperAuth, async (req: R
   }
   const result = await cancelOrResetJob(jobId);
   res.json(result);
+});
+
+apiRouter.post('/scraping/extract-product', requireScraperAuth, async (req: Request, res: Response) => {
+  let rawInput = String(req.body.url || req.body.target_url || req.body.query || '').trim();
+  if (!rawInput) {
+    res.status(400).json({ detail: 'Nom de produit ou URL obligatoire.' });
+    return;
+  }
+
+  let targetUrl = rawInput;
+  if (!/^https?:\/\//i.test(rawInput)) {
+    // Search query on Jumia Maroc
+    try {
+      const searchUrl = `https://www.jumia.ma/catalog/?q=${encodeURIComponent(rawInput)}`;
+      const resp = await fetch(searchUrl, {
+        headers: {
+          'User-Agent': 'SmartEcommerceIntelligenceBot/1.0 (+https://github.com/abdertalibi-gif/E-Commerce-smart)',
+          'Accept-Language': 'fr-FR,fr;q=0.9,en;q=0.8',
+          Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8',
+        },
+      });
+      if (resp.ok) {
+        const html = await resp.text();
+        const $ = cheerio.load(html);
+        let foundHref: string | null = null;
+        $('article.prd, .prd').each((_i, el) => {
+          const card = $(el);
+          const a = card.find('a.core').length
+            ? card.find('a.core')
+            : card.find('a[href]').filter((_, item) => !$(item).attr('href')?.includes('login')).first();
+          const href = a.attr('href');
+          if (href && href.includes('.html')) {
+            foundHref = href.startsWith('http') ? href : `https://www.jumia.ma${href}`;
+            return false;
+          }
+        });
+        if (foundHref) {
+          targetUrl = foundHref;
+        } else {
+          res.status(404).json({
+            detail: `Aucun produit Jumia trouvé pour la recherche : '${rawInput}'. Essayez avec une URL directe.`,
+          });
+          return;
+        }
+      } else {
+        res.status(502).json({
+          detail: `Impossible de contacter Jumia pour la recherche de '${rawInput}'.`,
+        });
+        return;
+      }
+    } catch {
+      res.status(500).json({ detail: `Erreur lors de la recherche du produit '${rawInput}'.` });
+      return;
+    }
+  }
+
+  let source: ScrapingSourceId = 'jumia';
+  if (/amazon\.(fr|com)/i.test(targetUrl)) {
+    source = 'amazon';
+  } else if (/jumia\.ma/i.test(targetUrl)) {
+    source = 'jumia';
+  } else {
+    res.status(400).json({
+      detail: 'Seuls les liens de produits Jumia (jumia.ma) et Amazon (amazon.fr / amazon.com) sont autorisés.',
+    });
+    return;
+  }
+
+  try {
+    const job = await startScrapingJob({
+      source,
+      targetUrl,
+      maxPages: 1,
+      asyncMode: false,
+    });
+
+    const matchingProd =
+      dataStore.products.find(
+        (p) =>
+          p.source_url === targetUrl ||
+          (targetUrl.includes('.html') && p.source_url?.endsWith(targetUrl.slice(targetUrl.lastIndexOf('/'))))
+      ) ||
+      (job.products_collected > 0 ? dataStore.products.slice().sort((a, b) => b.id - a.id)[0] : null);
+
+    res.json({
+      job_id: job.id,
+      status: job.status,
+      products_collected: job.products_collected,
+      prices_detected: job.prices_detected,
+      price_changes: job.price_changes,
+      errors: job.errors,
+      product: matchingProd ? enrichProduct(matchingProd) : null,
+      message:
+        job.products_collected > 0
+          ? `Produit extrait et enregistré avec succès : ${matchingProd?.name || 'Produit'}.`
+          : (job.errors || 'Aucun produit extrait depuis cette URL.'),
+    });
+  } catch (err) {
+    if (err instanceof DuplicateActiveJobError) {
+      res.status(409).json({ detail: err.message, active_job_id: err.activeJobId ?? null });
+      return;
+    }
+    if (err instanceof InvalidSourceError) {
+      res.status(400).json({ detail: err.message });
+      return;
+    }
+    res.status(500).json({ detail: err instanceof Error ? err.message : 'Erreur lors de l’extraction.' });
+  }
 });
 
 apiRouter.post('/scraping/import/amazon', requireScraperAuth, async (req: Request, res: Response) => {
